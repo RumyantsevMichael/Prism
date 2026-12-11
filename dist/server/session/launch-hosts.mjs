@@ -353,7 +353,8 @@ function strippedEnvironment(env) {
 }
 function hostEnvironment(env, launchId, migrationRun = null, project = null, acp = null) {
   const scoped = typeof migrationRun === "string" && migrationRun ? { [MIGRATION_SCOPE_VARIABLE]: migrationRun, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...typeof project === "string" && project ? { [MIGRATION_PROJECT_VARIABLE]: project } : {} } : {};
-  return { ...strippedEnvironment(env), ...acp ? acp.env : {}, PRISM_LAUNCH: launchId, ...scoped };
+  const { CLAUDE_CODE_REMOTE: _remote, PRISM_REVIEW_APP_REACHABLE: _reach, ...inherited } = strippedEnvironment(env);
+  return { ...inherited, ...acp ? acp.env : {}, PRISM_LAUNCH: launchId, ...scoped };
 }
 function lineSplitter(onLine, maxBytes = MAX_LINE_BYTES) {
   let pending = [];

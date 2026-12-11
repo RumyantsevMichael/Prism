@@ -217,6 +217,12 @@ let pageBar;
 let claimIndex;
 let agentsMenu;
 const viewStates = /* @__PURE__ */ new Map();
+const panelStates = /* @__PURE__ */ new Map();
+const notesShown = { page: null, panel: null };
+function noteChanged(from, path) {
+  if (from === "panel" && notesShown.page === path && selectedPath === path) void showArtifact(path);
+  if (from === "page" && notesShown.panel === path && sidePanel?.isOpen()) void sidePanel.refresh();
+}
 const treeToggles = /* @__PURE__ */ new Map();
 let expiredLink = false;
 function appFetch(url, options = {}) {
@@ -3072,21 +3078,25 @@ async function showArtifact(path, { check = false } = {}) {
   mountProposedBanner(memory.stage, data, migration);
   mountMigrationSource(memory.stage, data, migration);
   if (data.artifact) {
-    memory.afterSwap = () => mountDocumentNotes({
-      supplied: migrationNotes(data, migration),
-      path: data.path,
-      data,
-      root: artifact,
-      actionApi,
-      state,
-      refresh: () => {
-        lastSnapshot = "";
-        void showArtifact(data.path);
-      },
-      fetchJson,
-      openRef: (ref) => openRef(ref),
-      mentionSessions: () => actionApi.mentionSessions()
-    });
+    memory.afterSwap = () => {
+      notesShown.page = data.path;
+      return mountDocumentNotes({
+        supplied: migrationNotes(data, migration),
+        path: data.path,
+        data,
+        root: artifact,
+        actionApi,
+        state,
+        refresh: () => {
+          lastSnapshot = "";
+          void showArtifact(data.path);
+          noteChanged("page", data.path);
+        },
+        fetchJson,
+        openRef: (ref) => openRef(ref),
+        mentionSessions: () => actionApi.mentionSessions()
+      });
+    };
   }
   bindChanges(memory.stage, state, path);
   pageBar.setActions(structured ? modeButtons(state, path) : []);
@@ -3121,12 +3131,12 @@ function fileBlock(content) {
   fragment.append(holder, after);
   return fragment;
 }
-async function allNotes(data) {
+async function allNotes(data, path = data.path) {
   const notes = [...data.artifact.notes ?? []];
   const ids = new Set(notes.map((note) => note.id));
   let next = data.artifact.nextNoteOffset;
   while (next !== null && next !== void 0) {
-    const read = (await fetchJson(`./api/artifact?${artifactQuery(data.path)}&noteOffset=${next}`)).artifact;
+    const read = (await fetchJson(`./api/artifact?${artifactQuery(path)}&noteOffset=${next}`)).artifact;
     if (!read || read.totalNotes !== data.artifact.totalNotes || read.version !== data.artifact.version) return null;
     for (const note of read.notes ?? []) {
       if (ids.has(note.id)) return null;
@@ -3544,6 +3554,14 @@ async function initialize() {
     }
   });
   const previewArtifact = (ref) => fetchJson(`./api/artifact?${artifactQuery(localTab(ref))}`);
+  const panelArtifact = async (ref) => {
+    const data2 = await previewArtifact(ref);
+    if (data2?.artifact?.nextNoteOffset != null) {
+      const all = await allNotes(data2, localTab(ref)).catch(() => null);
+      if (all) data2.artifact = all;
+    }
+    return data2;
+  };
   sidePanel = createSidePanel({
     shell: appShell,
     // A view's clause or contract opens on the contract's page, so the panel closes rather than show the view beside it.
@@ -3556,14 +3574,47 @@ async function initialize() {
     // A page's Side panel button follows the panel, however it opens or closes.
     onChange: (open) => document.dispatchEvent(new CustomEvent("prism:side-panel", { detail: { open } })),
     fetchJson,
-    fetchArtifact: previewArtifact,
-    renderMarkdown: (path, content, links) => renderText(path, content, markdownOptions(path, links)),
+    fetchArtifact: panelArtifact,
+    renderMarkdown: (path, content, links, extra = {}) => renderText(path, content, { ...markdownOptions(path, links), ...extra }),
+    // A store document's notes in the panel take the narrow layout a phone tab shows at every width, with the panel's own view state of the document,
+    // and apply the review app's note actions as the tab does; the panel reads them again after each one.
+    mountNotes: ({ root, data: data2, ref, refresh }) => {
+      if (!panelStates.has(ref)) panelStates.set(ref, {});
+      notesShown.panel = data2.path;
+      return mountDocumentNotes({
+        path: data2.path,
+        data: data2,
+        root,
+        actionApi,
+        state: panelStates.get(ref),
+        place: "panel",
+        layout: "narrow",
+        scroller: root,
+        refresh: () => {
+          void refresh();
+          noteChanged("panel", data2.path);
+        },
+        fetchJson,
+        openRef: (target) => openRef(target),
+        mentionSessions: () => actionApi.mentionSessions()
+      });
+    },
+    closeNotes: () => {
+      notesShown.panel = null;
+      closeDocumentNotes("panel");
+    },
+    // The panel's own view state of each document, which keeps whether its changes show apart from the page's choice, for as long as the page stays loaded.
+    viewState: (ref) => {
+      if (!panelStates.has(ref)) panelStates.set(ref, {});
+      return panelStates.get(ref);
+    },
     // The panel draws a diagram as the same card its page shows, without the name its header already gives, and fitted to the panel's width.
     mountDiagram: async (target, diagram) => {
       const section2 = diagramCard(diagram, { compact: true });
       target.appendChild(section2);
       await renderDiagram(diagram.source, section2.querySelector(".diagram-output"), section2, { fit: true });
     },
+    // Open as tab, and Open page to answer of an approval waiting on the document, open the document's page.
     onOpenTab: (ref, anchor) => {
       pendingAnchor = anchor ? { path: ref, anchor } : null;
       sidePanel.close();
@@ -3720,7 +3771,7 @@ async function initialize() {
       closeEvidence();
     } else if (event.key === "Escape" && selectedPath && viewState(selectedPath).maximized) {
       setMaximized(selectedPath, null);
-    } else if (event.key === "Escape" && sidePanel.isOpen() && !document.querySelector(".link-preview:not([hidden])")) {
+    } else if (event.key === "Escape" && sidePanel.isOpen() && !event.defaultPrevented && !document.querySelector(".link-preview:not([hidden])")) {
       sidePanel.close();
     }
   });

@@ -44,6 +44,9 @@ import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
 import { ProjectSettingsError, readProjectSettings, updateProjectSettings } from "./workflow/project-settings.mjs";
+import { readComponents } from "./workflow/components.mjs";
+import { dependencyNotice } from "./workflow/dependency-notices.mjs";
+import { readWorkflowConfig } from "./workflow/workflow-config.mjs";
 import { SettingError } from "./workflow/setting-rules.mjs";
 import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
@@ -71,6 +74,7 @@ import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { coordinationResolutions } from "./workflow/gate-resolutions.mjs";
 import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
 import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
@@ -81,7 +85,8 @@ import { getSkill, SkillFileError } from "./workflow/skill-files.mjs";
 import { HOSTS } from "./session/launch-hosts.mjs";
 import { environmentSessionLink } from "./session/session-links.mjs";
 import { LAUNCH_ID_PATTERN } from "./session/launch-records.mjs";
-import { withGateAsker } from "./workflow/gate-askers.mjs";
+import { currentGateAsker, withGateAsker } from "./workflow/gate-askers.mjs";
+import { answeredKey, callTaker, TAKEN_NOTE, takeGateAnswers, untakenAnswers } from "./workflow/gate-takes.mjs";
 import { RUN_KINDS } from "./session/run-options.mjs";
 import { startBackgroundPreparation } from "./repository-intelligence/background-preparation.mjs";
 import { NATIVE_INTELLIGENCE_TOOLS, findSameNameUnits, findSharedDependencies, findSharedLiterals, prepareNativeProvider, reportCohesionClusters, reportComplexUnits, reportModuleInterfaces, searchRepositoryConcepts } from "./repository-intelligence/semantic-native-provider.mjs";
@@ -222,7 +227,7 @@ async function callFacts(meta) {
   const codex = session && await codexSessionSeen(holderOf(session)).catch(() => false) ? "codex" : null;
   return { harness: async (root, initiative) => agreedHarness([claudeCode, codex, await launchHost({ projectRoot: root, initiative })]) };
 }
-const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in the conversation.";
+const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in a tab that prism review opens on this or any machine that shares the records, and in the conversation only where Prism reads the review app as unreachable.";
 function reviewContent(url, review) {
   const fallback = review.privateServer?.();
   return fallback ? `Human review URL: ${url}
@@ -401,7 +406,7 @@ function stateErrorData(error) {
     return void 0;
   }
   const data = { code: error.code };
-  for (const key of ["errors", "warnings", "current", "validation"]) {
+  for (const key of ["errors", "warnings", "current", "validation", "field", "gate", "kind", "resolver", "accepts", "reviewApp"]) {
     if (error[key] !== void 0) {
       data[key] = error[key];
     }
@@ -505,7 +510,9 @@ async function callGateWait(argumentsValue, metadata, requestId) {
     value = await waitForUserGates({ projectRoot, ...source, gateIds, maxWaitMinutes: 1e-4, settleMs: 0, knownEntries, notices: held, watchChanges: coordinates, holdAskers: false });
     if (value.status === "timeout") {
       const maxWaitMinutes = Math.min(argumentsValue.maxWaitMinutes ?? DEFAULT_WAIT_MINUTES, HOOK_WAIT_MINUTES);
-      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...held ? { waitId } : {} });
+      const asker = currentGateAsker();
+      const taker = asker ? { harness: asker.harness, cloud: asker.cloud, launched: asker.launch !== null, launch: asker.launch ?? namedLaunch() } : null;
+      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...held ? { waitId } : {}, taker });
       if (replaced) await endGateWait({ ...replaced, cancelled: true }).catch(() => {
       });
       if (held) keepDeferredHold({ projectRoot, initiative, session, waitId, sessionId: hookSession, agent: currentCallAgent() });
@@ -543,12 +550,16 @@ async function callGateWait(argumentsValue, metadata, requestId) {
       pendingWaits.delete(requestId);
     }
   }
+  if (value.status === "answered" && Array.isArray(value.answered) && value.answered.length) {
+    await takeGateAnswers(projectRoot, untakenAnswers(value.answered).map((gate) => answeredKey(gate, source.initiative)), await callTaker(projectRoot).catch(() => null), { via: "wait" }).catch(() => {
+    });
+  }
   const list = value.gateIds.join(", ");
   const text = {
     changed: () => changedText(value),
     noted: () => notedText(value, deliveredText),
-    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n"),
-    resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
+    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : "", source.initiative ? TAKEN_NOTE : ""].filter(Boolean).join("\n"),
+    resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; an agent recorded their answer from the conversation or closed them without an answer.`,
     withdrawn: () => withdrawnText(value),
     timeout: () => `No answer arrived for user gates ${list} before the wait ended.`,
     unknown_gate: () => `No pending user gate has any of the ids ${list}.`,
@@ -588,13 +599,22 @@ function childAgents(read) {
   }));
   return { host, kinds };
 }
+const namedLaunch = () => typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
+async function takeReadAnswers(projectRoot, keys) {
+  const asker = currentGateAsker();
+  if (!keys.length || !asker || asker.launch === null && namedLaunch() === null && asker.cloud === null) return;
+  const taker = await callTaker(projectRoot).catch(() => null);
+  await takeGateAnswers(projectRoot, keys, taker, { via: "read" }).catch(() => {
+  });
+}
 async function callStateTool(name, argumentsValue) {
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const input2 = { ...argumentsValue, projectRoot };
   let resultValue;
   if (name === "get_coordination_state") {
     resultValue = await readCoordinationState(input2);
-    resultValue = { ...resultValue, childAgents: childAgents(resultValue) };
+    const ended = resultValue.state ? await coordinationResolutions(projectRoot, argumentsValue.initiative, resultValue.state) : { resolutions: {}, gateKinds: {}, settingResolutions: { autonomy: null } };
+    resultValue = { ...resultValue, ...ended, childAgents: childAgents(resultValue) };
     const history = await shippedHistory(projectRoot, argumentsValue.initiative);
     if (history) resultValue = { ...resultValue, shippedHistory: history };
   } else if (name === "validate_coordination_state") {
@@ -626,6 +646,9 @@ async function callStateTool(name, argumentsValue) {
     throw new Error(`Unknown state tool: ${name}`);
   }
   if (name === "get_coordination_state" || name === "update_coordination_state") resultValue = await withRecordStore(projectRoot, resultValue);
+  if (name === "get_coordination_state" && typeof argumentsValue.initiative === "string" && Array.isArray(resultValue?.state?.pending)) {
+    await takeReadAnswers(projectRoot, resultValue.state.pending.filter((gate) => gate && typeof gate.id === "string" && gate.answer).map((gate) => ({ initiative: argumentsValue.initiative, gate: gate.id })));
+  }
   if (name !== "get_coordination_state" && resultValue?.state?.closed) {
     const { closed, ...state } = resultValue.state;
     resultValue = { ...resultValue, state };
@@ -1122,6 +1145,16 @@ async function withDeliveredNotes(argumentsValue, value) {
   if (!delivered.length) return value;
   return { ...value, content: [...value.content, { type: "text", text: deliveredText(delivered) }], structuredContent: { ...value.structuredContent, deliveredNotes: delivered, [DELIVERY_HOLD]: hold } };
 }
+async function withDependencyNotice(tool, projectRoot, value) {
+  let declaration = null;
+  try {
+    declaration = readComponents(await readWorkflowConfig(projectRoot));
+  } catch {
+    declaration = null;
+  }
+  const notices = dependencyNotice(tool, projectRoot, declaration);
+  return notices.length ? { ...value, notices } : value;
+}
 const SLICE_WORK_TOOLS = /* @__PURE__ */ new Set(["verify_slice", "update_review", "update_design_view"]);
 async function requireCallClaims(name, argumentsValue) {
   if (typeof argumentsValue?.initiative !== "string") return;
@@ -1351,6 +1384,7 @@ async function callTool(name, argumentsValue = {}, metadata, requestId) {
     const input2 = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
     const value = name === "get_artifact" ? await getArtifact(input2) : await updateArtifact(input2);
     await noteApprovalDelivery(name, input2.projectRoot, value);
+    if (name === "get_artifact" && typeof value?.latestAnswer?.gate === "string") await takeReadAnswers(input2.projectRoot, [{ gate: value.latestAnswer.gate }]);
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_notes") {
@@ -1377,7 +1411,8 @@ async function callTool(name, argumentsValue = {}, metadata, requestId) {
       error.code = "validation_failed";
       throw error;
     }
-    const value = await readProjectSettings(await requestedProjectRoot(argumentsValue));
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const value = await withDependencyNotice(name, projectRoot, await readProjectSettings(projectRoot));
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_project_settings") {
@@ -1387,7 +1422,8 @@ async function callTool(name, argumentsValue = {}, metadata, requestId) {
       error.code = "validation_failed";
       throw error;
     }
-    const value = await updateProjectSettings(await requestedProjectRoot(argumentsValue), argumentsValue, { via: "agent" });
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const value = await withDependencyNotice(name, projectRoot, await updateProjectSettings(projectRoot, argumentsValue, { via: "agent" }));
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "get_personal_settings" || name === "update_personal_settings") {

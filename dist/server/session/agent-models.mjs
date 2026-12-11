@@ -1,8 +1,9 @@
 // Generated from src/server/session/agent-models.mts by scripts/native-build/compile.mjs.
 import { createHash, randomBytes } from "node:crypto";
-import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { renameWhenFree } from "../workflow/artifact-store.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 const DIRECTORY = "agent-models";
 const AGENT_MODEL_TTL_MS = 24 * 60 * 6e4;
@@ -28,7 +29,10 @@ async function writeAgentModel({ holder, model, directory = agentModelDirectory(
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ model, at: new Date(now).toISOString() })}
 `, { mode: 384 });
-  await rename(temporary, file);
+  await renameWhenFree(temporary, file).catch(async (error) => {
+    await rm(temporary, { force: true });
+    throw error;
+  });
   return true;
 }
 async function readAgentModel(holder, { directory = agentModelDirectory(), now = Date.now() } = {}) {

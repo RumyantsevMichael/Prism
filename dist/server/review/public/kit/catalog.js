@@ -10,6 +10,7 @@ const TONES = ["neutral", "accent", "danger", "warning", "success", "info"];
 const html = escapeHtml;
 const noteOf = (tone, text) => `<prism-inline-note tone="${tone}"><prism-icon slot="start" name="${tone}" size="xs"></prism-icon>${text}</prism-inline-note>`;
 const factsOf = (facts) => `<prism-facts>${facts.map(([term, value2]) => `<dt>${html(term)}</dt><dd>${html(value2)}</dd>`).join("")}</prism-facts>`;
+const listedFactsOf = (label, items) => `<prism-facts layout="list" label="${html(label)}">${items.map(([name, lines]) => `<div><dt>${html(name)}</dt>${lines.map((line) => `<dd>${html(line)}</dd>`).join("")}</div>`).join("")}</prism-facts>`;
 let ids = 0;
 const id = (prefix) => `${prefix}-${ids += 1}`;
 const repeat = (count, make) => Array.from({ length: count }, (_, index) => make(index)).join("");
@@ -126,6 +127,11 @@ function composerOf(text, { choose = -1, kinds = mentionKinds } = {}) {
   return `<div class="catalog-composer"><prism-field id="${field}" type="textarea" label="Your note" value="${html(text)}" data-catalog-types="${choose}"></prism-field><prism-mention-picker for="${field}">${kinds}</prism-mention-picker></div>`;
 }
 const noteDoc = (blocks) => `<div class="catalog-notes"><prism-doc notes>${blocks}</prism-doc></div>`;
+function docToolbar(end = false, compared = "Compared with the accepted version") {
+  const start = `<prism-note-nav slot="start" index="1" total="3"></prism-note-nav><span slot="start">2 addressed</span>`;
+  const controls = end ? `<prism-inline-note slot="end" tone="muted" tip="accepted Today 08:40 by Dana Okafor" tabindex="0"><prism-icon slot="start" name="check-circle" size="xs" aria-hidden="true"></prism-icon><span>${html(compared)}</span></prism-inline-note><prism-button slot="end" size="sm" pressed="false" aria-pressed="false"><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>Show 4 changes</span></prism-button>` : "";
+  return `<prism-doc-toolbar>${start}${controls}</prism-doc-toolbar>`;
+}
 const SPECIMENS = {
   "prism-button": {
     default: `<prism-button>Apply</prism-button>`,
@@ -598,6 +604,7 @@ const SPECIMENS = {
     rich: `<prism-doc><h2>Retries</h2><p>A request retries with <code>backoff</code> until <a href="#entry-prism-doc">a total deadline</a>.</p><ul><li>Each retry waits longer.</li><li>No retry outlives the deadline.</li></ul><blockquote><p>Retries never hide a failure.</p></blockquote><table><tr><th>Term</th><th>Meaning</th></tr><tr><td>Deadline</td><td>The time the last retry must end by.</td></tr></table><pre><code><span class="tok-keyword">const</span> deadline = <span class="tok-number">30</span>;</code></pre></prism-doc>`,
     notes: noteDoc(`<h3 data-block="0">Signed export</h3><p data-block="1">The system shall produce a report <mark data-notes="n-1">signed with the <mark data-notes="n-1 n-2">service key</mark></mark> within one minute.<prism-note-marker count="2" state="open" label="2 open notes"></prism-note-marker></p><p data-block="2" data-notes="n-3" data-current>A signature lets a reader check the report.<prism-note-marker count="1" state="open" current label="1 open note"></prism-note-marker></p><p data-block="3" data-notes="n-4" data-tone="changed">Downloads need a fresh sign-in.<prism-note-marker count="1" state="changed" label="1 note on text changed since"></prism-note-marker></p><p data-block="4">An addressed note highlights nothing.<prism-note-marker count="12" state="addressed" label="12 addressed notes"></prism-note-marker></p>`),
     diff: `<prism-doc><h3>Retries</h3><p data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, counted from the first attempt,</ins> elapses<del class="prism-doc-del">, at most three times</del>.</p><p data-diff="removed">Each retry waits between 100 and 400 milliseconds.</p><p data-diff="added">Each retry waits up to half the previous wait.</p><ul><li>Recover from short failures.</li><li data-diff="added">Count the deadline from the first attempt.</li><li data-diff="removed">Retry forever.</li></ul></prism-doc>`,
+    "notes-with-changes": noteDoc(`<h3 data-block="0">Retries</h3><p data-block="1" data-diff="changed">A request retries until the total deadline<ins class="prism-doc-ins">, <mark data-notes="n-1">counted from the first attempt</mark>,</ins> elapses<del class="prism-doc-del">, at most three times</del>.<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker></p><p data-block="2" data-diff="added" data-notes="n-2">Each retry waits a random interval.<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker></p><p data-diff="added" data-block="3">Each retry waits up to half the previous wait.</p><ul><li data-block="4">Recover from short failures.</li><li data-diff="removed">Keep each retry cheap for the server.</li></ul>`),
     "long-text": `<prism-doc><h3>${LONG}</h3><p>${LONG} ${LONG}</p></prism-doc>`,
     "unbroken-name": `<prism-doc><h3>${UNBROKEN}</h3><p><code>${UNBROKEN}</code></p><table><tr><th>${UNBROKEN}</th><td>${UNBROKEN}</td></tr></table></prism-doc>`
   },
@@ -747,6 +754,7 @@ const third = 3;</code></pre></prism-code>`,
   "prism-inline-note": {
     warning: noteOf("warning", "Report retry attempts also changes lines 2\u20134, so whichever merges second will conflict."),
     info: noteOf("info", "Shown for the chosen branch only."),
+    muted: `<prism-inline-note tone="muted" tip="accepted Today 08:40 by Dana Okafor" tabindex="0"><prism-icon slot="start" name="check-circle" size="xs" aria-hidden="true"></prism-icon><span>Compared with the accepted version</span></prism-inline-note>`,
     "long-text": `<div class="catalog-narrow">${noteOf("warning", `${LONG} ${LONG}`)}${noteOf("info", LONG)}</div>`,
     "unbroken-name": `<div class="catalog-narrow">${noteOf("warning", UNBROKEN)}</div>`
   },
@@ -754,7 +762,9 @@ const third = 3;</code></pre></prism-code>`,
     default: factsOf([["Harness", "Claude Code"], ["Computer", "studio"], ["Checkout", "payments-platform/main"], ["Asked", "14 min ago"]]),
     "long-value": `<div class="catalog-narrow">${factsOf([["Harness", "Claude Code"], ["Checkout", "payments-platform/feature/retry-total-deadline \xB7 cloud session"]])}</div>`,
     "long-text": `<div class="catalog-narrow">${factsOf([["Harness", LONG], ["Computer", LONG]])}</div>`,
-    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`
+    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`,
+    list: listedFactsOf("Depends on", [["api/signing", ["Manifest: packages/server/package.json \u2014 @api/signing", "Runtime: packages/server/main.ts \u2014 /sign"]], ["api/storage", ["Code: packages/server/store.ts \u2014 ../storage/index"]]]),
+    "list-long-text": `<div class="catalog-narrow">${listedFactsOf("Depends on", [[UNBROKEN, [LONG, `Code: ${UNBROKEN}.ts \u2014 ${UNBROKEN}`]]])}</div>`
   },
   "prism-note-marker": {
     open: `<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker>`,
@@ -771,6 +781,14 @@ const third = 3;</code></pre></prism-code>`,
     "no-open-notes": `<prism-note-nav total="0"></prism-note-nav>`,
     "long-text": `<prism-note-nav index="12345" total="123456"></prism-note-nav>`,
     "unbroken-name": `<div class="catalog-narrow"><prism-note-nav index="99999" total="123456"></prism-note-nav></div>`
+  },
+  "prism-doc-toolbar": {
+    navigator: `<div class="catalog-document">${docToolbar()}</div>`,
+    "with-end": `<div class="catalog-document">${docToolbar(true)}</div>`,
+    wide: `<div class="catalog-document">${docToolbar(true)}</div>`,
+    narrow: `<div class="catalog-narrow">${docToolbar(true)}</div>`,
+    "long-text": `<div class="catalog-narrow">${docToolbar(true, LONG)}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${docToolbar(true, UNBROKEN)}</div>`
   },
   "prism-note": {
     open: `<prism-note type="comment" state="open">${noteAuthor("Dana Okafor")}<p>Should the signature cover the file name too? Ask <prism-mention kind="item">Export activity reports</prism-mention>.</p>${noteActions(true)}</prism-note>`,

@@ -10,6 +10,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { resolutionsOf, resolvedByLine } from "../server/workflow/gate-resolutions.mjs";
 import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
@@ -60,7 +61,7 @@ async function openGates(projectRoot) {
       continue;
     }
     for (const gate of state.state?.pending ?? []) {
-      if (gate && typeof gate === "object" && typeof gate.id === "string") gates.push({ initiative, gate });
+      if (gate && typeof gate === "object" && typeof gate.id === "string") gates.push({ initiative, gate, state: state.state });
     }
   }
   return gates;
@@ -96,7 +97,16 @@ const approvalLine = ({ artifact, gate }, question2 = `"${gate.question}"`) => `
 const approvalAnswer = (item, question2) => `${approvalLine(item, question2)} Answer: ${choiceText(item.gate)}.${noteText(item.gate.answer.note)}${item.gate.answer.choice === "approve" ? ` Prism recorded ${item.gate.status} and rewrote its status lines in the store.` : " Its recorded status stays as it was."}`;
 const APPROVAL_ACT = "Act on each approval answer; an approval gate needs no resolve, since Prism recorded the answer in the artifact's status record, and get_artifact returns it as latestAnswer.";
 const gateLine = ({ initiative, gate }, question2 = `"${gate.question}"`) => `- Gate ${gate.id} (${gate.kind}, initiative ${initiative}${gate.slice ? `, slice ${gate.slice}` : ""}): ${question2}`;
-const gateAnswer = (item, question2) => `${gateLine(item, question2)} Answer: ${choiceText(item.gate)}.${noteText(item.gate.answer.note)}`;
+const gateAnswer = (item, question2) => `${gateLine(item, question2)} Answer: ${choiceText(item.gate)}.${noteText(item.gate.answer.note)}${item.resolution ? `
+  ${resolvedByLine(item.resolution)}` : ""}`;
+async function withResolutions(projectRoot, items) {
+  const resolved = [];
+  for (const item of items) {
+    const resolutions = await resolutionsOf(projectRoot, item.initiative, [item.gate], item.state).catch(() => ({}));
+    resolved.push(resolutions[item.gate.id] ? { ...item, resolution: resolutions[item.gate.id] } : item);
+  }
+  return resolved;
+}
 const userSection = (instruction, items, line) => ({ instruction, gates: items.map((item) => ({ item, line, read: "get_coordination_state" })) });
 const approvalSection = (instruction, items, line, closing) => ({ instruction, closing, gates: items.map((item) => ({ item, line, read: `get_artifact for ${item.artifact.path}` })) });
 const MIN_QUESTION_CHARACTERS = 80;
@@ -136,22 +146,23 @@ function bounded(heading, sections) {
   }
   return { text: render(heading, shown2, low, more), shown: shown2.flatMap((section) => section.gates.map((gate) => gate.item)) };
 }
-async function startedGates(projectRoot, environment, own, resumed) {
+async function startedGates(projectRoot, environment, own, resumed, hookInput = {}) {
   const gates = resumed ? own : [];
   const approvals = await approvalGates(projectRoot, environment);
   if (!gates.length && !approvals.items.length) {
     await approvals.receive([]);
     return null;
   }
-  const waiting = gates.filter(({ gate }) => !gate.answer), answered = gates.filter(({ gate }) => gate.answer);
+  const waiting = gates.filter(({ gate }) => !gate.answer), answered = await withResolutions(projectRoot, gates.filter(({ gate }) => gate.answer));
   const asked = approvals.items.filter(({ gate }) => !gate.answer), approved = approvals.items.filter(({ gate }) => gate.answer);
   const heading = gates.length ? "This session resumed while Prism user gates that it asked are open, and nothing waits on them now." : "This session started while Prism approval gates that this checkout asked are open, and nothing waits on them now.";
   const { text, shown: shown2 } = bounded(heading, [
     userSection("For these unanswered gates, call wait_for_user_gate with their ids once you have handled the user's message, so a browser answer reaches you without another message.", waiting, gateLine),
     approvalSection("This checkout asked these approval gates, which the user has not answered; call wait_for_user_gate with each id and the artifact's path as artifact once you have handled the user's message.", asked, approvalLine),
-    userSection("The user already answered these gates in the review browser; act on each answer, then remove the gate with an update_coordination_state resolve operation for its id.", answered, gateAnswer),
+    userSection(`The user already answered these gates in the review browser; act on each answer. ${TAKEN_HOOK_NOTE}`, answered, gateAnswer),
     approvalSection("The user already answered these approval gates that this checkout asked, in the review browser.", approved, approvalAnswer, APPROVAL_ACT)
   ]);
+  await takeListed(projectRoot, environment, hookInput, answered.filter((item) => shown2.includes(item)), approved.filter((item) => shown2.includes(item)));
   await approvals.receive(approved.filter((item) => shown2.includes(item)));
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
 }
@@ -166,16 +177,17 @@ async function deliverGateAnswers({ input = process.stdin, environment = process
   const resumed = start && hookInput.source === "resume";
   const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: hookInput.session_id });
   const own = !start || resumed ? await sessionGates(projectRoot, session, directory ?? noticeDirectory(environment)) : [];
-  if (start) return startedGates(projectRoot, environment, own, resumed);
-  const gates = own.filter(({ gate }) => gate.answer);
+  if (start) return startedGates(projectRoot, environment, own, resumed, hookInput);
+  const gates = await withResolutions(projectRoot, own.filter(({ gate }) => gate.answer));
   const approvals = await approvalGates(projectRoot, environment);
   const approved = approvals.items.filter(({ gate }) => gate.answer);
   let text = "";
   if (gates.length || approved.length) {
     const answers = bounded("The user answered these Prism user gates in the review browser.", [
-      userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, gateAnswer),
+      userSection(`Treat each answer as the user's reply to that question and act on it. ${TAKEN_HOOK_NOTE}`, gates, gateAnswer),
       approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
     ]);
+    await takeListed(projectRoot, environment, hookInput, gates.filter((item) => shown(answers, item)), approved.filter((item) => shown(answers, item)));
     await approvals.receive(approved.filter((item) => shown(answers, item)));
     text = answers.text;
   } else {
@@ -186,6 +198,17 @@ async function deliverGateAnswers({ input = process.stdin, environment = process
   return text ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } } : null;
 }
 const shown = (answers, item) => answers.shown.includes(item);
+const TAKEN_HOOK_NOTE = "Prism closed each of these gates as it gave you the answer, so none needs a resolve operation.";
+async function takeListed(projectRoot, environment, hookInput, gates, approvals) {
+  if (!gates.length && !approvals.length) return;
+  try {
+    const { hookTaker, takeGateAnswers } = await import("../server/workflow/gate-takes.mjs");
+    const machineEnv = environment === process.env ? environment : { ...process.env, ...environment };
+    const taker = await hookTaker(projectRoot, hookInput, environment, machineEnv);
+    await takeGateAnswers(projectRoot, [...gates.map(({ initiative, gate }) => ({ initiative, gate: gate.id })), ...approvals.map(({ gate }) => ({ gate: gate.id }))], taker, { via: "hook", env: machineEnv });
+  } catch {
+  }
+}
 function fitting(list, room) {
   const picked = [];
   for (const item of list) {

@@ -1,7 +1,8 @@
 // Generated from src/server/session/archive-extract.mts by scripts/native-build/compile.mjs.
 import { lstat, mkdir, open, readFile, readlink, symlink, writeFile, chmod, copyFile } from "node:fs/promises";
 import path from "node:path";
-import { crc32, gunzipSync, inflateRawSync } from "node:zlib";
+import * as zlib from "node:zlib";
+import { gunzipSync, inflateRawSync } from "node:zlib";
 import { Bzip2Error, bunzip2InWorker } from "./bzip2.mjs";
 const MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024 - 1;
 const MAX_ENTRIES = 2e5;
@@ -10,6 +11,21 @@ class ArchiveError extends Error {
     super(message);
     this.name = "ArchiveError";
   }
+}
+let crc32Table = null;
+function crc32Of(data, native = zlib.crc32) {
+  if (typeof native === "function") return native(data);
+  if (!crc32Table) {
+    crc32Table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+      crc32Table[n] = c >>> 0;
+    }
+  }
+  let crc = 4294967295;
+  for (let i = 0; i < data.length; i++) crc = crc32Table[(crc ^ data[i]) & 255] ^ crc >>> 8;
+  return (crc ^ 4294967295) >>> 0;
 }
 const refuse = (message) => new ArchiveError(message);
 function entryParts(name) {
@@ -288,7 +304,7 @@ function zipEntries(zip) {
       if (error instanceof ArchiveError) throw error;
       throw refuse(`The archive entry ${JSON.stringify(name)} cannot be unpacked.`);
     }
-    if (data.length !== size || crc32(data) !== sum) throw refuse(`The archive entry ${JSON.stringify(name)} does not match its checksum.`);
+    if (data.length !== size || crc32Of(data) !== sum) throw refuse(`The archive entry ${JSON.stringify(name)} does not match its checksum.`);
     if (type === S_IFLNK) entries.push({ name, kind: "symlink", mode: 511, target: data.toString("utf8") });
     else entries.push({ name, kind: "file", mode: unixMode & 511 || 420, data });
   }
@@ -300,6 +316,7 @@ async function extractZip(file, folder) {
 export {
   ArchiveError,
   MAX_UNPACKED_BYTES,
+  crc32Of,
   downloadForm,
   extractTarBz2,
   extractTarGz,

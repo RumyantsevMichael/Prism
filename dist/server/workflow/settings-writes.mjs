@@ -2,7 +2,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ComponentError, readComponents } from "./components.mjs";
-import { convertedConfigurationText, editedYamlText, ProjectSettingsError, readSettingsOfFiles, SETTINGS } from "./project-settings.mjs";
+import { changedItems } from "./component-changes.mjs";
+import { convertedConfigurationText, editedYamlText, ProjectSettingsError, readProjectSettings, readSettingsOfFiles, SETTINGS, updateProjectSettings } from "./project-settings.mjs";
 import { checkSetting, SettingError } from "./setting-rules.mjs";
 import { markdownSections, parseWorkflowConfig, parseYamlConfig } from "./workflow-config.mjs";
 const CONFIG_FILES = Object.freeze({ yaml: ".prism/workflow.yaml", markdown: ".prism/workflow.md" });
@@ -19,7 +20,7 @@ function trimmedText(value) {
   return start === end ? null : lines.slice(start, end).join("\n");
 }
 function answerValue(key, value) {
-  if (key === "components") return value === null ? [] : value.map((item) => ({ name: item.name, folder: item.folder, testCommand: typeof item.testCommand === "string" && item.testCommand.trim() !== "" ? item.testCommand : null, dependsOn: [...item.dependsOn ?? []] }));
+  if (key === "components") return value === null ? [] : value.map((item) => ({ name: item.name, folder: item.folder, testCommand: typeof item.testCommand === "string" && item.testCommand.trim() !== "" ? item.testCommand : null }));
   return trimmedText(value);
 }
 function markdownLines(markdown) {
@@ -43,8 +44,7 @@ function sectionRange(lines, name) {
 }
 const componentLines = (item) => [
   `- ${item.name}: ${item.folder}`,
-  ...item.testCommand ? [`  - Test command: ${item.testCommand}`] : [],
-  ...item.dependsOn.length ? [`  - Depends on: ${item.dependsOn.join(", ")}`] : []
+  ...item.testCommand ? [`  - Test command: ${item.testCommand}`] : []
 ];
 function replaceSection(markdown, name, body) {
   const lines = markdownLines(markdown);
@@ -144,11 +144,22 @@ async function plannedSave({ name, address, yaml, markdown, record, settings, co
   const text = editedYamlText("schemaVersion: 1\n", { schemaVersion: 1 }, [...named, ...changed.map(({ definition, value }) => ({ definition, value }))]);
   return { files: [{ path: CONFIG_FILES.yaml, content: text }], message: "Add Prism settings", store: [] };
 }
+async function writeComponentChanges(projectRoot, slice, changes) {
+  const current = await readProjectSettings(projectRoot);
+  if (current.format === "markdown") throw new ProjectSettingsError("conversion_required", `The slice ${slice} changes the components, which Prism writes into ${CONFIG_FILES.yaml} when it starts, and the configuration is ${CONFIG_FILES.markdown}, which Prism does not edit; convert it to ${CONFIG_FILES.yaml} first with update_project_settings { op: "convert" }, then start the slice again.`);
+  const items = answerValue("components", current.settings.find((item) => item.key === "components")?.value ?? null);
+  const repository = current.settings.find((item) => item.key === "repository")?.value;
+  const next = changedItems(items, changes, typeof repository === "string" ? repository : "", (item) => item);
+  if (isDeepStrictEqual(next, items)) return false;
+  await updateProjectSettings(projectRoot, { expectedRevision: current.revision, operations: [{ op: "set", key: "components", value: next }] });
+  return true;
+}
 export {
   CONFIG_FILES,
   REPOSITORY_KEYS,
   checkedRepositoryValues,
   checkoutId,
   editedMarkdownText,
-  plannedSave
+  plannedSave,
+  writeComponentChanges
 };

@@ -133,6 +133,13 @@ async function renameWhenFree(from, to, { renameFile = rename, stopRetry } = {})
     }
   }
 }
+const atomicWriteObservers = /* @__PURE__ */ new Set();
+function observeAtomicWrites(observer) {
+  atomicWriteObservers.add(observer);
+  return () => {
+    atomicWriteObservers.delete(observer);
+  };
+}
 async function writeAtomically(artifactPath, contents, { renameFile = renameWhenFree, mode: requestedMode, beforeTemporary, afterTemporary } = {}) {
   let mode = requestedMode ?? 420;
   try {
@@ -155,7 +162,16 @@ async function writeAtomically(artifactPath, contents, { renameFile = renameWhen
     } finally {
       await handle.close();
     }
-    await renameFile(temporaryPath, artifactPath);
+    try {
+      await renameFile(temporaryPath, artifactPath);
+    } finally {
+      for (const observer of atomicWriteObservers) {
+        try {
+          observer(artifactPath);
+        } catch {
+        }
+      }
+    }
     committed = true;
   } finally {
     try {
@@ -167,6 +183,7 @@ async function writeAtomically(artifactPath, contents, { renameFile = renameWhen
   }
 }
 export {
+  observeAtomicWrites,
   renameWhenFree,
   withArtifactLock,
   withFileLock,

@@ -15,6 +15,7 @@ const targetOf = (key) => key.initiative === void 0 ? key.target ?? `approval:${
 const recordKey = (key) => key.initiative === void 0 ? { kind: "asker", gate: key.gate } : { kind: "asker", initiative: key.initiative, gate: key.gate };
 const askerCall = new AsyncLocalStorage();
 const withGateAsker = (context, run) => askerCall.run(context, run);
+const currentGateAsker = () => askerCall.getStore() ?? null;
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value) => typeof value === "string" && value ? value : null;
 function holdLeaseMs(env = process.env) {
@@ -22,13 +23,21 @@ function holdLeaseMs(env = process.env) {
   return /^\d+$/.test(value) && Number(value) >= 1e3 && Number(value) <= 36e5 ? Number(value) : DEFAULT_HOLD_MS;
 }
 async function readShared(projectRoot, key) {
+  return (await readSharedRecord(projectRoot, key)).record;
+}
+async function readSharedRecord(projectRoot, key) {
+  let bytes;
   try {
-    const { bytes } = await readRecord(projectRoot, recordKey(key));
-    if (bytes === null) return null;
-    const value = parseStoreJson(bytes);
-    return isRecord(value) && value.schemaVersion === SCHEMA_VERSION ? value : null;
+    ({ bytes } = await readRecord(projectRoot, recordKey(key)));
   } catch {
-    return null;
+    return { record: null, present: true };
+  }
+  if (bytes === null) return { record: null, present: false };
+  try {
+    const value = parseStoreJson(bytes);
+    return { record: isRecord(value) && value.schemaVersion === SCHEMA_VERSION ? value : null, present: true };
+  } catch {
+    return { record: null, present: true };
   }
 }
 function liveHolds(record, now = Date.now()) {
@@ -56,8 +65,40 @@ async function readGateAsker(projectRoot, key, now = Date.now()) {
     account: !known ? null : Object.hasOwn(record, "account") ? claudeAccountId(record.account) : isRecord(record.cloud) ? claudeAccountId(record.cloud.account) : null,
     launched: known && record.launched === true,
     askedAt: known ? record.askedAt : null,
-    held: Object.values(liveHolds(record, now)).length > 0
+    held: Object.values(liveHolds(record, now)).length > 0,
+    // Which session took the gate's answer first, as the record keeps it, or null before any take.
+    taken: readTake(record?.taken)
   };
+}
+const TAKE_VIA = /* @__PURE__ */ new Set(["wait", "hook", "read"]);
+const TAKE_CONTINUATIONS = /* @__PURE__ */ new Set(["wake", "resume", "new-session"]);
+function readTake(value) {
+  if (!isRecord(value) || !TAKE_VIA.has(value.via) || typeof value.at !== "string" || Number.isNaN(Date.parse(value.at))) return null;
+  return {
+    harness: text(value.harness)?.slice(0, HARNESS_LIMIT) ?? null,
+    machine: text(value.machine),
+    machineId: typeof value.machineId === "string" && MACHINE_ID.test(value.machineId) ? value.machineId : null,
+    checkout: text(value.checkout),
+    cloud: isSessionLink(value.cloud) ? { kind: value.cloud.kind, id: value.cloud.id } : null,
+    launched: value.launched === true,
+    via: value.via,
+    continuation: TAKE_CONTINUATIONS.has(value.continuation) ? value.continuation : null,
+    at: value.at
+  };
+}
+async function takeGate(projectRoot, key, take) {
+  return withRecordLock(projectRoot, recordKey(key), async () => {
+    const { record: previous, present } = await readSharedRecord(projectRoot, key);
+    const earlier = readTake(previous?.taken);
+    if (earlier) return { take: earlier, written: false };
+    const recorded = { harness: take.harness, machine: take.machine, machineId: take.machineId, checkout: take.checkout, cloud: take.cloud ? { kind: take.cloud.kind, id: take.cloud.id } : null, launched: take.launched === true, via: take.via, continuation: TAKE_CONTINUATIONS.has(take.continuation) ? take.continuation : null, at: take.at ?? (/* @__PURE__ */ new Date()).toISOString() };
+    if (present && previous === null || previous && Object.hasOwn(previous, "taken") && previous.taken != null) return { take: recorded, written: false };
+    const asker = previous ?? { ...Object.fromEntries(ASKER_FIELDS.map((field) => [field, field === "launched" ? false : null])), holds: {} };
+    const { schemaVersion: _, taken: __, ...fields } = asker;
+    await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...fields, taken: recorded }, null, 2)}
+`);
+    return { take: recorded, written: true };
+  });
 }
 async function recordGateAskers(projectRoot, keys) {
   const context = askerCall.getStore();
@@ -72,7 +113,7 @@ async function recordGateAskers(projectRoot, keys) {
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);
-        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, holds: liveHolds(previous) }, null, 2)}
+        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, holds: liveHolds(previous), ...previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {} }, null, 2)}
 `);
       });
     }
@@ -123,10 +164,12 @@ function holdGates(projectRoot, keys, { leaseMs = holdLeaseMs() } = {}) {
 }
 export {
   ASKER_FIELDS,
+  currentGateAsker,
   holdGates,
   holdLeaseMs,
   readGateAsker,
   recordGateAskers,
+  takeGate,
   targetOf,
   withGateAsker
 };

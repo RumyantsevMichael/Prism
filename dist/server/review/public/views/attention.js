@@ -117,6 +117,7 @@ const ASKER_STATES = {
     tip: (asker) => asker.known && asker.cloud ? "Prism can't see this session. It runs in the cloud, so this computer can't tell whether it is still open or waiting. If it is waiting, it picks up your answer within a minute or so. If it was closed, it gets your answer the next time it runs, or when you send it any message in its own conversation. To be sure, open the session and say \u201Cgo\u201D." : `Prism can't see this session. ${asker.reason ?? "This computer can't tell whether it is still open or waiting."} If it is waiting, it picks up your answer within a minute or so. If not, it gets your answer the next time it runs, or when you send it any message in its own conversation.`
   }
 };
+const TAKEN_TIP = "A session already took your answer.";
 const askerName = (asker) => asker.known ? `${asker.harness ?? "An unnamed harness"} on ${asker.machine ?? "an unnamed machine"}` : "An unknown session";
 const UNVERIFIED_OWNER = {
   label: "Owner not verified",
@@ -160,7 +161,7 @@ function gateAsker(item) {
   const look = ASKER_STATES[asker.state] ?? ASKER_STATES.unknown;
   const unverified = look === ASKER_STATES.unknown && asker.cloud && asker.accountKnown === false;
   const label = unverified ? UNVERIFIED_OWNER.label : look.label;
-  const tip = unverified ? UNVERIFIED_OWNER.tip : look.tip(asker);
+  const tip = item.taken ? `${label}. ${TAKEN_TIP}` : unverified ? UNVERIFIED_OWNER.tip : look.tip(asker);
   const state = `<prism-icon class="gate-asker-state" name="${look.icon}" tone="${look.tone}" size="sm" label="${escapeHtml(label)}" tip="${escapeHtml(tip)}" tabindex="0"></prism-icon>`;
   const wake = item.continuation ? continuationLine(item.continuation) : asker.wake ? wakeLine(asker.wake) : "";
   const name = escapeHtml(askerName(asker));
@@ -273,7 +274,7 @@ function bindDocuments(container, ctx) {
     const button = event.target.closest?.("[data-side-artifact]");
     if (!button || !container.contains(button) || !ctx.sidePanel) return;
     event.preventDefault();
-    void ctx.sidePanel.show(button.dataset.sideArtifact);
+    void ctx.sidePanel.show(button.dataset.sideArtifact, null, button.dataset.sideNote ? { note: button.dataset.sideNote } : {});
   });
 }
 const answerTarget = (item) => isQuestion(item) ? item.target : item.kind === "approval" ? `approval:${item.id}` : `gate:${item.initiative.id}/${item.id}`;
@@ -338,7 +339,8 @@ function questionSubject(item, ctx) {
   const path = item.artifact?.path ?? null;
   const name = item.artifact?.title || (path ?? item.artifact?.location ?? "").split("/").pop();
   const title = path && ctx.hasArtifact(path) ? `<a class="title-link" href="./review?artifact=${encodeURIComponent(path)}" data-artifact="${escapeHtml(path)}">${escapeHtml(name)}</a>` : `<span>${escapeHtml(name)}</span>`;
-  const open = path ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open ${name} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(path)}"></prism-button>` : "";
+  const note = item.note ? ` data-side-note="${escapeHtml(item.note)}"` : "";
+  const open = path ? `<prism-button slot="action" variant="ghost" shape="square" size="sm" icon="panel" label="${escapeHtml(`Open ${name} in the side panel`)}" tip="Open in side panel" data-side-artifact="${escapeHtml(path)}"${note}></prism-button>` : "";
   const document2 = `<div class="prism-rows gate-documents" role="list" aria-label="Document"><prism-row wrap reveal icon="document" tone="accent">${title}<span slot="description"><span data-code-subject>${escapeHtml(path ?? item.artifact?.location ?? "")}</span></span>${open}</prism-row></div>`;
   const text = item.block?.text ?? null;
   const at = text !== null && item.words ? text.indexOf(item.words) : -1;
@@ -432,6 +434,9 @@ function noResultDetail(item, ctx) {
     </div>
   </article>`;
 }
+const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
+const isWithdrawn = (item) => item.reason === WITHDRAWN_REASON;
+const keptAnswer = (item) => item.answer ? `Earlier answer, never taken: ${choiceLabel(item, item.answer.choice)}` : "";
 function given(item) {
   const negative = item.answer.choice === "request-changes";
   return `${badge(choiceLabel(item, item.answer.choice), negative ? "danger" : "success")}${item.answer.note ? ` <span>${escapeHtml(item.answer.note)}</span>` : ""}`;
@@ -442,28 +447,64 @@ function detailSheet({ head = "", title, body = "", className = "" }) {
     ${body ? `<div class="gate-main">${body}</div>` : ""}
   </article>`;
 }
+function howItEnded(item) {
+  const words = item.resolution?.words;
+  if (!words) return "";
+  return `<div class="gate-block gate-ended"><p class="label-caps">How it ended</p><p>${escapeHtml(words.resolver)}</p><p>${escapeHtml(words.evidence)}</p><p class="muted">${escapeHtml(words.strength)}</p></div>`;
+}
 function answeredState(item) {
   const state = item.continuation?.state;
-  if (state === "delivered" || state === "started") return "the work continued";
+  if (state === "delivered" || state === "started") return "waiting for the session to read the answer";
   if (state === "claimed" || state === "pending") return "waiting for another computer";
   if (state === "none") return "nothing continues the work";
   if (state === "failed") return "the work did not continue";
   return "waiting for the agent";
 }
+const takenName = (taken) => taken.known ? `${taken.harness ?? "An unnamed harness"} on ${taken.machine ?? "an unnamed machine"}` : "an unknown session";
+const TAKEN_HOW = {
+  wake: "Prism woke the cloud session that asked, and it read the answer.",
+  resume: "Prism resumed the session that asked, and it read the answer.",
+  "new-session": "Prism started a new orchestration session, and it read the answer.",
+  wait: "Its wait returned the answer.",
+  hook: "Prism gave it the answer with its next message.",
+  read: "It read the answer from Prism's records."
+};
+function gateTaken(item) {
+  const taken = item.taken;
+  if (!taken) return "";
+  const name = escapeHtml(takenName(taken));
+  const how = TAKEN_HOW[taken.continuation ?? taken.via] ?? "";
+  const where2 = [taken.checkout ? `${taken.checkout}${taken.cloud ? " \xB7 cloud session" : ""}` : taken.cloud ? "cloud session" : "", how].filter(Boolean).join(" \xB7 ");
+  return `<section class="gate-taken" aria-label="Taken by">
+    <p class="label-caps">Taken by</p>
+    <div class="gate-taken-line"><prism-avatar kind="agent" size="sm" name="${name}"></prism-avatar><div class="gate-taken-text"><p class="gate-taken-who"><strong>${name}</strong>${liveTime(taken.at)}</p>${where2 ? `<p class="gate-taken-where muted">${escapeHtml(where2)}</p>` : ""}</div></div>
+  </section>`;
+}
 function answeredEnd(item) {
+  if (item.taken) return shortTime(item.taken.at);
   const state = item.continuation?.state;
-  if (state === "delivered" || state === "started" || state === "failed") return shortTime(item.answer.answeredAt);
+  if (state === "failed") return shortTime(item.answer.answeredAt);
+  if (state === "delivered" || state === "started") return `<prism-spinner label="Waiting for the session that continues the work to read the answer"></prism-spinner>`;
   if (state === "claimed" || state === "pending") return `<prism-spinner label="Waiting for another computer to continue the work"></prism-spinner>`;
   return `<prism-spinner label="Waiting for the agent to take the answer"></prism-spinner>`;
 }
 function answeredDetail(item, ctx) {
-  const sent = ctx.state.sentAnswers?.[item.id];
+  const sent = item.taken ? null : ctx.state.sentAnswers?.[item.id];
   return detailSheet({
     className: `is-answered gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.answer.answeredAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${gateContinue(item)}<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as \u201Cgo\u201D.</p>`
+    // A taken answer already reached its session, so the card names that session instead of saying an agent will pick the answer up.
+    body: `${notTakenBanner(item)}${sent ? sentBanner(item, item.answer.choice, item.answer.note, item.continuation ?? sent.continuation) : ""}${gateAsker(item)}${gateTaken(item)}${sent ? "" : `<p class="gate-given">${given(item)}</p>`}${howItEnded(item)}${item.taken ? "" : gateContinue(item)}${item.notTaken ? notTakenWithdraw(item) : ""}${item.taken ? "" : `<p class="attention-footnote muted">An agent that is waiting for these answers resumes on its own shortly after your last answer. Any other agent receives them with your next message in its conversation, even a short one such as \u201Cgo\u201D.</p>`}`
   });
+}
+function notTakenBanner(item) {
+  if (!item.notTaken) return "";
+  return `<prism-banner class="gate-not-taken" tone="warning" heading="No session took this answer"><p>Prism has no record that a session took this answer in the 7 days since it was given. Withdraw the question if no session will act on it.</p></prism-banner>`;
+}
+function notTakenWithdraw(item) {
+  if (item.kind === "approval" || isQuestion(item) || !item.initiative?.id) return "";
+  return `<div class="gate-withdraw" data-gate="${escapeHtml(item.id)}" data-withdraw-target="${escapeHtml(answerTarget(item))}"></div>`;
 }
 function sentBanner(item, choice, note, continuation = null) {
   const text = typeof note === "string" ? note.replace(/\s+/g, " ").trim() : "";
@@ -488,12 +529,13 @@ const continueFormOptions = {
   wording: (action) => ({ submit: { label: action.label, variant: "primary", tip: action.effect }, ready: true })
 };
 function closedDetail(item, ctx) {
-  const outcome = item.answer ? given(item) : badge(item.reason === "The person withdrew this question without an answer." ? "Withdrawn" : "Closed by the agent");
+  const choice = item.resolution?.outcome === "answered" ? item.resolution.choice ?? null : null;
+  const outcome = isWithdrawn(item) ? `${badge("Withdrawn")}${item.answer ? ` <span>${escapeHtml(keptAnswer(item))}</span>` : ""}` : item.answer ? given(item) : choice ? badge(choiceLabel(item, choice), "success") : badge("Closed by the agent");
   return detailSheet({
     className: `is-closed gate-${escapeHtml(item.kind)}`,
     head: `${kindChip(item)}<span class="attention-where">${location(item, ctx)}</span>${when(item.closedAt, "attention-time gate-time")}`,
     title: escapeHtml(item.question),
-    body: `<p class="gate-given">${outcome}</p>${item.reason ? `<p class="muted">${escapeHtml(item.reason)}</p>` : ""}`
+    body: `<p class="gate-given">${outcome}</p>${item.reason ? `<p class="muted">${escapeHtml(item.reason)}</p>` : ""}${howItEnded(item)}`
   });
 }
 function answerError(error) {
@@ -1006,9 +1048,11 @@ function renderAnswered(container, answered, ctx) {
   }
   container.innerHTML = `<div class="prism-rows" role="list" aria-label="Answered in the last 7 days">${answered.map((item) => {
     const place = [item.initiative ? artifactLink(`initiative:${item.initiative.id}`, ctx, item.initiative.title) : "", item.slice && item.initiative ? artifactLink(`slice:${item.initiative.id}/${item.slice.slug}`, ctx, item.slice.title) : ""].filter(Boolean).join(" \xB7 ");
-    const outcome = item.answer ? given(item) : `${badge("Closed by the agent")}${item.reason ? ` <span>${escapeHtml(item.reason)}</span>` : ""}`;
-    const tone = item.answer ? item.answer.choice === "request-changes" ? "danger" : "success" : "neutral";
-    return `<prism-row wrap icon="${item.answer ? "check-circle" : "close"}" tone="${tone}">${escapeHtml(item.question)}${place ? `<span slot="description">${place}</span>` : ""}<span slot="detail">${outcome}</span><prism-chip slot="kind" tone="${item.answer ? "success" : "neutral"}">${item.answer ? "Answered" : "Closed"}</prism-chip>${liveTime(item.at, { format: "short", slot: "time" })}</prism-row>`;
+    const withdrawn = isWithdrawn(item);
+    const answered2 = Boolean(item.answer) && !withdrawn;
+    const outcome = withdrawn ? `${badge("Withdrawn")} <span>${escapeHtml([item.reason, keptAnswer(item)].filter(Boolean).join(" "))}</span>` : answered2 ? `${given(item)}${item.taken ? ` <span>${escapeHtml(`Taken by ${takenName(item.taken)}`)}</span>` : ""}` : `${badge("Closed by the agent")}${item.reason ? ` <span>${escapeHtml(item.reason)}</span>` : ""}`;
+    const tone = answered2 ? item.answer.choice === "request-changes" ? "danger" : "success" : "neutral";
+    return `<prism-row wrap icon="${answered2 ? "check-circle" : "close"}" tone="${tone}">${escapeHtml(item.question)}${place ? `<span slot="description">${place}</span>` : ""}<span slot="detail">${outcome}</span><prism-chip slot="kind" tone="${answered2 ? "success" : "neutral"}">${answered2 ? "Answered" : withdrawn ? "Withdrawn" : "Closed"}</prism-chip>${liveTime(item.at, { format: "short", slot: "time" })}</prism-row>`;
   }).join("")}</div>`;
   bindLinks(container, ctx);
 }
@@ -1103,17 +1147,22 @@ function render(container, entity, ctx) {
   const sent = ctx.state.sentAnswers ??= {};
   const waiting = answered.map((item) => ({
     key: `answered:${item.id}`,
-    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 ${answeredState(item)}`), end: answeredEnd(item) },
+    row: { icon: "check", tone: "success", tileTip: "Answered", fresh: sent[item.id] && !sent[item.id].shown, title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 ${item.taken ? `taken by ${takenName(item.taken)}` : answeredState(item)}`), end: answeredEnd(item) },
     detail: answeredDetail(item, ctx)
   }));
   for (const item of answered) if (sent[item.id]) sent[item.id].shown = true;
+  const notTaken = (data.notTaken ?? []).map((item) => ({
+    key: `not-taken:${item.id}`,
+    row: { icon: "clock", tone: "warning", tileTip: "Not taken", title: escapeHtml(item.question), meta: escapeHtml(`${choiceLabel(item, item.answer.choice)} \xB7 no session took the answer`), end: shortTime(item.answer.answeredAt) },
+    detail: answeredDetail({ ...item, notTaken: true }, ctx)
+  }));
   const watch = [
     ...data.watch.map((item, index) => ({ key: `watch:${index}`, ...watchEntry(item, ctx) })),
     ...claims.map((claim, index) => ({ key: `claim:${index}`, ...claimEntry(claim, ctx) }))
   ];
   const closed = earlier.map((item) => ({
     key: `closed:${item.id}`,
-    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, item.answer ? choiceLabel(item, item.answer.choice) : "Closed by the agent"].join(" \xB7 ")), end: shortTime(item.closedAt) },
+    row: { icon: KIND_LOOK[item.kind]?.icon ?? "question", tone: "neutral", tileTip: GATE_LABELS[item.kind] ?? item.kind, title: escapeHtml(item.question), meta: escapeHtml([GATE_LABELS[item.kind] ?? item.kind, isWithdrawn(item) ? "Withdrawn" : item.answer ? choiceLabel(item, item.answer.choice) : item.resolution?.outcome === "answered" && item.resolution.choice ? choiceLabel(item, item.resolution.choice) : "Closed by the agent"].join(" \xB7 ")), end: shortTime(item.closedAt) },
     detail: closedDetail(item, ctx)
   }));
   const history = [{
@@ -1121,7 +1170,7 @@ function render(container, entity, ctx) {
     row: { icon: "clock", tone: "neutral", title: "Recent changes", meta: escapeHtml(recent.length ? `${plural(recent.length, "change")} from the review app` : "No changes from the review app yet"), end: shortTime(recent[0]?.at) },
     detail: detailSheet({ className: "recent-changes-sheet", head: badge("From the review app, newest first"), title: "Recent changes", body: `<div data-recent-changes>${recent.length ? `<ul class="recent-changes">${recent.map((entry) => changeHtml(entry, ctx)).join("")}</ul>` : emptyState("No changes yet", "No one changed settings, answered a question, or rebuilt an index from the review app yet.")}</div>` })
   }];
-  const all = [...needs, ...shippedRows, ...waiting, ...watch, ...closed, ...history];
+  const all = [...needs, ...shippedRows, ...waiting, ...notTaken, ...watch, ...closed, ...history];
   if (!all.some((entry) => entry.key === ctx.state.selected)) ctx.state.selected = all[0].key;
   ctx.state.pane ??= typeof matchMedia === "function" && matchMedia(PHONE_QUERY).matches ? "list" : "detail";
   const selected = ctx.state.selected;
@@ -1131,6 +1180,7 @@ function render(container, entity, ctx) {
         ${needs.length ? group("needs", "Needs you", needs, { tone: "accent" }) : `<div class="attention-nothing">${emptyState("Nothing is waiting on you", "Questions an agent asks during an orchestrated run appear here.")}</div>`}
         ${group("shipped", "Shipped history", shippedRows, { note: "These questions were left open when their initiative shipped, so they can no longer be answered." })}
         ${group("answered", "Answered", waiting)}
+        ${group("not-taken", "Not taken", notTaken, { tone: "warning", note: "Answered more than 7 days ago, and no session is known to have taken the answer." })}
         ${group("watch", "Watch", watch)}
         ${closed.length ? `<prism-disclosure class="attention-earlier" summary="${escapeHtml(`Earlier questions \xB7 ${closed.length}`)}"${closed.some((entry) => entry.key === selected) || ctx.state.earlierOpen ? " open" : ""}><prism-inbox label="Earlier questions" data-inbox>${closed.map(({ key, row }) => inboxRow(key, row)).join("")}</prism-inbox></prism-disclosure>` : ""}
         ${group("history", "History", history)}
@@ -1183,7 +1233,7 @@ function render(container, entity, ctx) {
   bindArchiveSession(container, ctx);
   bindDocuments(container, ctx);
   const noteCounts = showOpenNotes(container);
-  const questions = new Map([...gates, ...data.shippedGates ?? [], ...answered, ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
+  const questions = new Map([...gates, ...data.shippedGates ?? [], ...answered, ...data.notTaken ?? [], ...earlier].filter((item) => item.initiative?.id).map((item) => [`gate:${item.initiative.id}/${item.id}`, item.question]));
   followChanges(container, ctx, questions);
   return ctx.redrawing ? void 0 : Promise.all([...actionLists.map((list) => list.loaded), noteCounts]);
 }
@@ -1206,5 +1256,6 @@ export {
   permissionError,
   render,
   sessionPlace,
+  takenName,
   withdrawFormOptions
 };

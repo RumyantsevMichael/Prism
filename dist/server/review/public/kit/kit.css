@@ -2915,6 +2915,7 @@ prism-inline-note {
 }
 
 prism-inline-note[tone="warning"] { color: var(--prism-color-warning); }
+prism-inline-note[tone="muted"] { color: var(--prism-color-ink-muted); }
 
 prism-inline-note > [slot="start"] {
   flex: none;
@@ -2946,6 +2947,48 @@ prism-facts > dd {
   margin: 0;
   color: var(--prism-color-ink);
   font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+/* The label sits above the facts, as a field's label sits above its control. */
+prism-facts > .prism-facts-label {
+  grid-column: 1 / -1;
+  min-width: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-medium);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+/* The list layout: one item under another, each its name over its detail lines. */
+prism-facts[layout="list"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-4);
+}
+
+prism-facts[layout="list"] > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+prism-facts[layout="list"] > div > dt {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+prism-facts[layout="list"] > div > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
   line-height: var(--prism-line-height);
   overflow-wrap: anywhere;
 }
@@ -3587,6 +3630,11 @@ prism-doc [data-diff="changed"] {
   --diff-fill: transparent;
 }
 
+/* Beside notes, a marked block takes no fill of its own, so a note's highlight and a change never compete: the edge bar, the struck text, and the marked words stay. */
+prism-doc[notes] [data-diff] {
+  --diff-fill: transparent;
+}
+
 prism-doc > :is(table, pre)[data-diff] {
   padding-inline-start: 0;
   border-inline-start-width: var(--prism-stroke-strong);
@@ -3700,28 +3748,29 @@ prism-doc[notes] li[data-block]::before {
   inline-size: calc(var(--prism-control-height-sm) + var(--prism-space-1) + var(--prism-space-7));
 }
 
-/* On a phone each block's notes follow it in the flow, as cards marked at their start in the note's tone. */
+/* In the narrow layout, on a phone and in the side panel, each block's notes follow it in the flow as quiet hairline cards, set apart from the block by a gap;
+   whether a note is a question, addressed, or on changed text, its own labels say. */
 prism-doc[notes] prism-note:not([collapsed]),
 prism-doc[notes] .note-inline {
-  margin-block: 0 var(--prism-space-4);
+  margin-block: var(--prism-space-3) var(--prism-space-4);
   padding: var(--prism-space-3) var(--prism-space-4);
   border: var(--prism-stroke) solid var(--prism-color-line);
-  border-inline-start: var(--prism-stroke-strong) solid var(--prism-color-accent);
   border-radius: var(--prism-radius-sm);
   background: var(--prism-color-surface);
-  box-shadow: var(--prism-shadow-lift);
+  box-shadow: none;
 }
 
 prism-doc[notes] prism-note[collapsed] {
-  margin-block: 0 var(--prism-space-4);
+  margin-block: var(--prism-space-3) var(--prism-space-4);
 }
 
-prism-doc[notes] prism-note[state="addressed"]:not([collapsed]) {
-  border-inline-start-color: var(--prism-color-success);
-}
-
-prism-doc[notes] prism-note:is([changed], [gone]) {
-  border-inline-start-color: var(--prism-color-warning);
+/* The words a new note is on stay marked in the current note's tone while its composer is open. */
+prism-doc[notes] mark[data-note-pending] {
+  border-radius: var(--prism-radius-xs);
+  background: var(--prism-color-note-current);
+  color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 prism-doc[notes] :is(ul, ol) > :is(prism-note, .note-inline) {

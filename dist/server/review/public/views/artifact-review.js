@@ -16,14 +16,18 @@ function baselineTime(at, now = /* @__PURE__ */ new Date()) {
 }
 const ANSWERS = { approve: "Approved", "request-changes": "Changes requested" };
 function baselineWords(baseline) {
-  const when = baseline.at ? `<time datetime="${escapeHtml(baseline.at)}">${escapeHtml(baselineTime(baseline.at))}</time>` : "";
-  const who = baseline.by?.name ? `by ${escapeHtml(baseline.by.name)}` : "";
-  if (baseline.kind === "accepted") return { text: "the accepted version", detail: ["accepted", when, who].filter(Boolean).join(" "), icon: "check-circle" };
-  if (baseline.kind === "source") return { text: `${baseline.source?.path ?? "the source"} as the migration read it`, detail: when ? `proposed ${when}` : "", icon: "layers" };
-  const answered = ANSWERS[baseline.choice] ?? "Answered";
-  return { text: "the version answered at a gate", detail: [answered, when, who].filter(Boolean).join(" "), icon: "gate" };
+  const time = baseline.at ? baselineTime(baseline.at) : "";
+  const who = baseline.by?.name ? `by ${baseline.by.name}` : "";
+  const lead = baseline.kind === "accepted" ? "accepted" : baseline.kind === "source" ? time ? "proposed" : "" : ANSWERS[baseline.choice] ?? "Answered";
+  const parts = baseline.kind === "source" ? [lead, time] : [lead, time, who];
+  const detail = parts.filter(Boolean).join(" ");
+  const detailHtml = parts.filter(Boolean).map((part) => part === time ? `<time datetime="${escapeHtml(baseline.at)}">${escapeHtml(time)}</time>` : escapeHtml(part)).join(" ");
+  if (baseline.kind === "accepted") return { text: "the accepted version", detail, detailHtml, icon: "check-circle" };
+  if (baseline.kind === "source") return { text: `${baseline.source?.path ?? "the source"} as the migration read it`, detail, detailHtml, icon: "layers" };
+  return { text: "the version answered at a gate", detail, detailHtml, icon: "gate" };
 }
-const quoted = (baseline) => baseline.kind === "answered" && baseline.note ? `<prism-inline-note class="artifact-baseline-quote" tone="neutral"><prism-icon slot="start" name="note" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(`\u201C${baseline.note}\u201D`)}</span></prism-inline-note>` : "";
+const request = (baseline) => baseline.kind === "answered" && baseline.note ? `\u201C${baseline.note}\u201D` : "";
+const quoted = (baseline) => request(baseline) ? `<prism-inline-note class="artifact-baseline-quote" tone="neutral"><prism-icon slot="start" name="note" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(request(baseline))}</span></prism-inline-note>` : "";
 function baselineLine(icon, text, detail, extra = "") {
   return `<div class="artifact-changes artifact-baseline" data-baseline>
     <prism-icon name="${icon}" size="sm" aria-hidden="true"></prism-icon>
@@ -35,25 +39,37 @@ function changesShownAtOpen(review) {
   const baseline = review?.baseline;
   return Boolean(review?.approvals?.length) && baseline?.kind !== "none" && baseline?.held === true && baseline.version !== review.version;
 }
-function artifactChangesView(data, state, render) {
+const GONE_NOTICE = "The record store no longer holds that version, so its changes cannot be shown.";
+function artifactBaseline(data, render) {
   const review = data.artifact;
-  if (!review) return { row: "", marked: null, body: null };
+  if (!review) return null;
   const baseline = review.baseline ?? { kind: "none", held: false };
-  if (baseline.kind === "none") return { row: baselineLine("info", "No earlier version to compare with", "no version of this file was accepted or answered at a gate yet"), marked: null, body: null };
+  const shownAtOpen = changesShownAtOpen(review);
+  if (baseline.kind === "none") return { state: "none", icon: "info", text: "No earlier version to compare with", detail: "no version of this file was accepted or answered at a gate yet", detailHtml: "no version of this file was accepted or answered at a gate yet", request: "", diff: null, shownAtOpen };
   const words = baselineWords(baseline);
-  if (!baseline.held) {
-    const notice = '<p class="artifact-baseline-notice">The record store no longer holds that version, so its changes cannot be shown.</p>';
-    return { row: baselineLine(words.icon, `Compared with ${words.text}`, words.detail, notice), marked: null, body: null };
-  }
-  if (baseline.version === review.version) return { row: baselineLine(words.icon, `No changes since ${words.text}`, words.detail, quoted(baseline)), marked: null, body: null };
-  const diff = blockDiff(render(baseline.content), render(data.content));
-  const shown = state.changesShown ?? changesShownAtOpen(review);
+  const common = { icon: words.icon, detail: words.detail, detailHtml: words.detailHtml, request: request(baseline), shownAtOpen };
+  if (!baseline.held) return { ...common, state: "gone", text: `Compared with ${words.text}`, diff: null };
+  if (baseline.version === review.version) return { ...common, state: "same", text: `No changes since ${words.text}`, diff: null };
+  return { ...common, state: "changed", text: `Compared with ${words.text}`, diff: blockDiff(render(baseline.content), render(data.content)) };
+}
+function changesToggleLabel(shown, diff) {
+  return shown ? "Hide changes" : diff ? `Show ${plural(diff.changes, "change")}` : "Show changes";
+}
+function artifactChangesView(data, state, render) {
+  const view = artifactBaseline(data, render);
+  if (!view) return { row: "", marked: null, body: null };
+  const baseline = data.artifact.baseline;
+  if (view.state === "none") return { row: baselineLine(view.icon, view.text, view.detailHtml), marked: null, body: null };
+  if (view.state === "gone") return { row: baselineLine(view.icon, view.text, view.detailHtml, `<p class="artifact-baseline-notice">${GONE_NOTICE}</p>`), marked: null, body: null };
+  if (view.state === "same") return { row: baselineLine(view.icon, view.text, view.detailHtml, quoted(baseline)), marked: null, body: null };
+  const diff = view.diff;
+  const shown = state.changesShown ?? view.shownAtOpen;
   const as = state.changesAs === "source" || !diff ? "source" : "rendered";
-  const label = shown ? "Hide changes" : diff ? `Show ${plural(diff.changes, "change")}` : "Show changes";
+  const label = changesToggleLabel(shown, diff);
   const toggle = `<prism-button size="sm" pressed="${shown}" aria-pressed="${shown}" data-changes-toggle><prism-icon name="eye" size="xs" aria-hidden="true"></prism-icon><span>${escapeHtml(label)}</span></prism-button>`;
   const choice = shown && diff ? `<prism-segmented label="Changes as" value="${as}" data-changes-as><span value="rendered">Rendered</span><span value="source">Source lines</span></prism-segmented>` : "";
   const legend = shown && as === "rendered" ? '<p class="artifact-diff-legend muted"><span class="artifact-diff-key" data-diff="added">Added</span><span class="artifact-diff-key" data-diff="changed">Changed</span><span class="artifact-diff-key" data-diff="removed">Removed</span></p>' : "";
-  const row = `${baselineLine(words.icon, `Compared with ${words.text}`, words.detail, `${toggle}${choice}${quoted(baseline)}`)}${legend}`;
+  const row = `${baselineLine(view.icon, view.text, view.detailHtml, `${toggle}${choice}${quoted(baseline)}`)}${legend}`;
   if (!shown) return { row, marked: null, body: null };
   if (as === "rendered") return { row, marked: diff.html, body: null };
   const labels = baseline.kind === "accepted" ? { beforeLabel: "accepted version", afterLabel: "current version" } : baseline.kind === "source" ? { beforeLabel: "source as the migration read it", afterLabel: "proposed file" } : { beforeLabel: "answered version", afterLabel: "current version" };
@@ -138,9 +154,12 @@ function proposedChipHtml(data) {
   return data.artifact?.proposed ? '<prism-chip tone="accent" tip="This file is not written yet: it shows what a format migration proposes">Proposed</prism-chip>' : "";
 }
 export {
+  GONE_NOTICE,
+  artifactBaseline,
   artifactChangesView,
   artifactReviewHtml,
   changesShownAtOpen,
+  changesToggleLabel,
   mountArtifactReview,
   proposedBannerHtml,
   proposedChipHtml

@@ -11,6 +11,7 @@ import { scheduleRecordSync, SYNC_DIRECTORY, syncRecordStoreNow } from "./record
 import { nestedDeeperThan } from "./record-merge.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { StoreReadError, storeFileOf } from "./store-reads.mjs";
 import { execGit } from "../git.mjs";
 const REPOSITORIES = "repositories";
 const REPOSITORY_NAME = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
@@ -82,6 +83,24 @@ async function registrationsFolder(base, fail) {
   return folder;
 }
 async function readRegistrationFile(target, unchanged = () => false) {
+  const kept = storeFileOf(target);
+  if (!kept) return openRegistrationFile(target, unchanged);
+  const info = await lstat(target, { bigint: true });
+  if (info.isSymbolicLink()) throw Object.assign(new Error(`The registration ${path.basename(target)} is a symbolic link, which Prism does not follow.`), { code: "ELOOP" });
+  if (!info.isFile()) return null;
+  if (unchanged(info)) return { info, bytes: null };
+  let file;
+  try {
+    file = await kept.layer.file(kept.relative, REGISTRATION_MAX_BYTES);
+  } catch (error) {
+    if (error instanceof StoreReadError && /is not a regular file/.test(error.message)) return null;
+    if (error instanceof StoreReadError && /symbolic link/.test(error.message)) throw Object.assign(error, { code: "ELOOP" });
+    throw error;
+  }
+  if (file === null) throw Object.assign(new Error(`The registration ${path.basename(target)} no longer exists.`), { code: "ENOENT" });
+  return { info, bytes: file.bytes };
+}
+async function openRegistrationFile(target, unchanged) {
   const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
     const info = await handle.stat({ bigint: true });

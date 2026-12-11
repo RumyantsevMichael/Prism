@@ -243,6 +243,12 @@ function formHtml(action, entry, state, { disabled, layout, renderMarkdown, form
   const tip = words.submit.tip ? ` tip="${escapeHtml(words.submit.tip)}"` : "";
   return `${body}<div class="action-submit is-form">${formHintHtml(id, words, form)}${form.leading?.(action) ?? ""}<prism-button variant="${escapeHtml(words.submit.variant)}" data-apply data-focus-key="${escapeHtml(`${key}|apply`)}"${tip}${ready ? "" : " disabled"}>${escapeHtml(words.submit.label)}</prism-button>${form.trailing?.(action) ?? ""}</div>`;
 }
+function setByHtml(action) {
+  if (!Object.hasOwn(action, "setBy")) return "";
+  const words = action.setBy?.words;
+  if (!words) return `<div class="action-set-by"><p>Nobody set it; Conservative is the default.</p></div>`;
+  return `<div class="action-set-by"><p>${escapeHtml(words.setter)}</p><p class="action-set-by-strength">${escapeHtml(words.strength)}</p></div>`;
+}
 function actionHtml(action, entry, { writable, renderMarkdown, heading, submitLabel, batch, unavailableButtons, layoutOf, form = null, named = false }) {
   const { key, draft, error, sending } = entry;
   const layout = layoutOf(entry.target, action);
@@ -274,7 +280,7 @@ function actionHtml(action, entry, { writable, renderMarkdown, heading, submitLa
     control = `${contextHtml(action, renderMarkdown)}${guidanceHtml(action, choice)}${fields ? `<div class="action-fields">${fields}</div>` : ""}${slot}${submit}`;
   }
   return `<div class="action-row${action.available ? "" : " is-unavailable"}" data-action-key="${escapeHtml(key)}" aria-busy="${Boolean(sending)}">
-    <div class="action-meta">${label}${head.detail ? `<span class="action-detail">${head.detail}</span>` : ""}<p class="action-effect" id="${id}-effect">${escapeHtml(action.effect)}</p></div>
+    <div class="action-meta">${label}${head.detail ? `<span class="action-detail">${head.detail}</span>` : ""}${setByHtml(action)}<p class="action-effect" id="${id}-effect">${escapeHtml(action.effect)}</p></div>
     <div class="action-control">${control}<p class="action-error" role="alert"${error ? "" : " hidden"}>${escapeHtml(error ?? "")}</p></div>
   </div>`;
 }

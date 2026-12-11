@@ -1,5 +1,5 @@
 // Generated from src/server/workflow/workflow-config.mts by scripts/native-build/compile.mjs.
-import { readFile } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import { isRemoteStore } from "./remote-url.mjs";
 import { ConfigError, parseYamlConfig, YAML_CONFIG_FILE } from "./yaml-config.mjs";
@@ -206,18 +206,33 @@ function withProjectValues(config, settings) {
 function parseConfigFile(file, text) {
   return file === YAML_CONFIG_FILE ? parseYamlWorkflowConfig(text) : parseWorkflowConfig(text);
 }
-async function readConfigBytes(projectRoot, relative) {
+const tooLarge = (relative) => Object.assign(new Error(`The workflow config ${relative.split(path.sep).join("/")} exceeds 256 KiB.`), { code: "config_too_large" });
+const stampOf = (stats) => ({ size: stats.size, mtime: stats.mtimeNs, dev: stats.dev, ino: stats.ino });
+const sameStamp = (left, right) => left === right || left !== null && right !== null && left.size === right.size && left.mtime === right.mtime && left.dev === right.dev && left.ino === right.ino;
+async function configStamp(file) {
   try {
-    const bytes = await readFile(path.join(projectRoot, relative));
-    if (bytes.length > CONFIG_MAX_BYTES) {
-      throw Object.assign(new Error(`The workflow config ${relative.split(path.sep).join("/")} exceeds 256 KiB.`), { code: "config_too_large" });
-    }
-    return bytes;
+    return stampOf(await stat(file, { bigint: true }));
   } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error;
-    }
-    return null;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+async function readConfigFile(projectRoot, relative) {
+  let handle;
+  try {
+    handle = await open(path.join(projectRoot, relative), "r");
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return { stamp: null, bytes: null };
+    throw error;
+  }
+  try {
+    const stamp = stampOf(await handle.stat({ bigint: true }));
+    if (stamp.size > BigInt(CONFIG_MAX_BYTES)) throw tooLarge(relative);
+    const bytes = await handle.readFile();
+    if (bytes.length > CONFIG_MAX_BYTES) throw tooLarge(relative);
+    return { stamp, bytes };
+  } finally {
+    await handle.close();
   }
 }
 const CONFIG_FILE_MAX_BYTES = CONFIG_MAX_BYTES;
@@ -236,9 +251,26 @@ function workflowConfigOf(yaml, markdown, { markdownPresent = markdown !== null 
   return { config: { exists: markdown !== null, ...result, format: markdown === null ? "none" : "markdown", file: markdown === null ? null : MARKDOWN_CONFIG_FILE }, bytes: markdown };
 }
 async function loadWorkflowConfig(projectRoot) {
-  const yaml = await readConfigBytes(projectRoot, YAML_PATH);
-  if (yaml !== null) return workflowConfigOf(yaml, null, { markdownPresent: await readConfigBytes(projectRoot, CONFIG_PATH).then((bytes) => bytes !== null, () => true) });
-  return workflowConfigOf(null, await readConfigBytes(projectRoot, CONFIG_PATH));
+  const key = path.resolve(projectRoot);
+  const [yamlStamp, markdownStamp] = await Promise.all([configStamp(path.join(key, YAML_PATH)), configStamp(path.join(key, CONFIG_PATH)).catch(() => void 0)]);
+  const known = keptConfigs.get(key);
+  if (known && sameStamp(known.yaml, yamlStamp) && markdownStamp !== void 0 && sameStamp(known.markdown, markdownStamp)) return copyOf(known.loaded);
+  const kept = await readCheckoutConfig(key);
+  keptConfigs.set(key, kept);
+  return copyOf(kept.loaded);
+}
+const keptConfigs = /* @__PURE__ */ new Map();
+async function readCheckoutConfig(root) {
+  const yaml = await readConfigFile(root, YAML_PATH);
+  if (yaml.bytes !== null) {
+    const markdown2 = await configStamp(path.join(root, CONFIG_PATH)).then((stamp) => ({ stamp, present: stamp !== null }), () => ({ stamp: void 0, present: true }));
+    return { yaml: yaml.stamp, markdown: markdown2.stamp === void 0 ? { size: -1n, mtime: -1n, dev: -1n, ino: -1n } : markdown2.stamp, loaded: workflowConfigOf(yaml.bytes, null, { markdownPresent: markdown2.present }) };
+  }
+  const markdown = await readConfigFile(root, CONFIG_PATH);
+  return { yaml: null, markdown: markdown.stamp, loaded: workflowConfigOf(null, markdown.bytes) };
+}
+function copyOf({ config, bytes }) {
+  return { config: structuredClone(config), bytes: bytes === null ? null : Buffer.from(bytes) };
 }
 async function readWorkflowConfig(projectRoot) {
   return (await loadWorkflowConfig(projectRoot)).config;

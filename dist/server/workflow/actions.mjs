@@ -16,7 +16,7 @@ import { withoutCredentials } from "./remote-url.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readRoadmap, readRoadmapRecord, updateRoadmap, workspaceNameProblem } from "./roadmap.mjs";
 import { roadmapEntry, shippedActionReason, shippedDecision } from "./shipped-history.mjs";
-import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, validEarlierName } from "./state.mjs";
+import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPersonAction, TAKEN_REASON, validEarlierName } from "./state.mjs";
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
@@ -29,14 +29,16 @@ import { readProjectRecord, writeProjectRecord } from "./project-settings-store.
 import { checkSetting, checkTracker } from "./setting-rules.mjs";
 import { WITHDRAWN_REASON } from "./gate-wait.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { checkoutLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
+import { checkoutLabel, hostLabel as machineLabel, readWorkspaceIdentity } from "../review/workspace-identity.mjs";
+import { appendAutonomyEntry, readAutonomyEntries, reviewAppAutonomyEntry, settingResolutionOf } from "./setting-resolutions.mjs";
+import { settingWords } from "./gate-resolutions.mjs";
 import { confirmInstall, confirmLaunch, installText } from "../session/launch-confirmation.mjs";
 import { installAgent, removeAgent, updateAgent } from "../session/agent-installs.mjs";
 import { answerRequest, launchRequests } from "../session/permission-requests.mjs";
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
 import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
-import { claimContinuation, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine } from "./gate-continuations.mjs";
+import { claimContinuation, continuationView, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, waitsOnPerson } from "./gate-continuations.mjs";
 import { answerTargets, gateOwner, presetTarget, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
@@ -249,6 +251,7 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
   const context = { ...parsed, coordination, record, shipped, initiativeTarget: `initiative:${parsed.initiative}` };
   if (parsed.kind === "initiative" && !await initiativeExists(projectRoot, parsed.initiative, record)) throw unknownTarget(parsed.reference);
   if (parsed.kind === "initiative" || parsed.kind === "slice") {
+    context.autonomyEntries = await readAutonomyEntries(projectRoot, parsed.initiative);
     context.hosts = await hostAvailability({ env });
     context.readOptions = readOptions ?? runOptionsReader(projectRoot, env);
   }
@@ -261,18 +264,33 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
   }
   if (parsed.kind === "slice" && !(record?.slices && Object.hasOwn(record.slices, parsed.slice))) throw unknownTarget(parsed.reference);
   if (parsed.kind === "gate") {
-    const gate = (coordination.state?.pending ?? []).find((item) => isRecord(item) && item.id === parsed.gate);
+    const gate = (coordination.state?.pending ?? []).find((item) => isRecord(item) && item.id === parsed.gate) ?? takenTarget(coordination.state, parsed.gate);
     if (!gate) throw unknownTarget(parsed.reference);
     context.gateRecord = gate;
     context.asker = await askerOf(projectRoot, { initiative: parsed.initiative, gate: parsed.gate }, env);
     context.launchedGate = await gateOfLaunch({ projectRoot, initiative: parsed.initiative, gate: parsed.gate, env });
     await withContinuationRecord(projectRoot, context, env);
+    context.notTaken = Boolean(gate.answer) && gate.reason !== TAKEN_REASON && Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || 0) > ANSWERED_APPROVAL_KEPT_MS && context.asker.taken === null && !await waitsOnPersonHere(context, env);
     if (state === void 0) {
       context.continuation = await continuationOf(projectRoot, context, env, readOptions);
       context.targeting = await targetingOf(projectRoot, context, env);
     }
   }
   return context;
+}
+async function waitsOnPersonHere(context, env) {
+  const here = await hereOf(context, env);
+  const view2 = continuationView(context.continuationRecord ?? null, here);
+  if (!view2) return false;
+  const asker = context.asker ?? {};
+  const own = ["waiting", "open"].includes(asker.state) || asker.launched || gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here) !== "teammate";
+  return waitsOnPerson(view2, own);
+}
+function takenTarget(state, id) {
+  const closed = Array.isArray(state?.closed) ? state.closed : [];
+  const gate = closed.findLast((item) => isRecord(item) && item.id === id);
+  if (gate?.reason !== TAKEN_REASON || !isRecord(gate.answer)) return null;
+  return Date.now() - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS ? gate : null;
 }
 async function askerOf(projectRoot, key, env) {
   const [{ readGateAsker, targetOf }, { askerState, readAskerSessions }] = await Promise.all([import("./gate-askers.mjs"), import("../session/asker-sessions.mjs")]);
@@ -281,7 +299,7 @@ async function askerOf(projectRoot, key, env) {
   const target = targetOf(key);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+  return { ...state, taken: read.taken, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
 }
 async function withContinuationRecord(projectRoot, context, env) {
   const key = gateKey(context);
@@ -299,8 +317,9 @@ async function answeredApprovals(projectRoot, id) {
   return gates.filter((gate) => gate.id === id);
 }
 const settingsOf = (context) => (context.coordination.valid ? context.coordination.state?.settings : null) ?? {};
-function setting({ name, label, fields, effect, confirm = null, value, stored = null, after = (values) => values.value, ignores = () => [] }) {
+function setting({ name, label, fields, effect, confirm = null, value, stored = null, after = (values) => values.value, ignores = () => [], setBy = null }) {
   return {
+    ...setBy ? { setBy } : {},
     id: `initiative.${name}`,
     kinds: ["initiative", "slice"],
     label,
@@ -322,6 +341,10 @@ function setting({ name, label, fields, effect, confirm = null, value, stored = 
 }
 const NEXT_AGENT = "Applies to agents started after the change.";
 const autonomyOf = (context) => settingsOf(context).autonomy ?? "conservative";
+function autonomySetBy(context) {
+  const setting2 = context.coordination.valid ? settingResolutionOf(context.coordination.state, context.autonomyEntries ?? []) : null;
+  return setting2 ? { ...setting2, words: settingWords(setting2) } : null;
+}
 const OWN_RUNS_ON_ACP = "Prism's own runs do not run on ACP agents.";
 function hostOptions(context, consequence, { ownRuns = false } = {}) {
   const hosts = context.hosts ?? HOSTS.map(({ host, label }) => ({ host, label, available: false, reason: null }));
@@ -449,7 +472,8 @@ const SETTING_DEFINITIONS = [
     ], { required: true })],
     effect: "Decides which later gates wait for you; a gate already open keeps waiting for you.",
     confirm: { field: "value", values: ["full"], message: "Agents will accept every design and resolve internal decisions without you." },
-    value: autonomyOf
+    value: autonomyOf,
+    setBy: autonomySetBy
   }),
   setting({
     name: "commit",
@@ -552,7 +576,7 @@ const APPROVAL_ANSWER = {
   change: void 0
 };
 function withdrawUnavailable(context) {
-  if (context.gateRecord.answer) return "The question already has an answer.";
+  if (context.gateRecord.answer && !(context.kind === "gate" && context.notTaken)) return "The question already has an answer.";
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so withdraw the question only after that session ends.";
   return null;
@@ -572,7 +596,7 @@ const GATE_WITHDRAW = {
   revision: (context) => context.coordination.revision,
   unavailable: withdrawUnavailable,
   after: () => "withdrawn",
-  change: (context) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON } })
+  change: (context) => ({ withdraw: { id: context.gate, reason: WITHDRAWN_REASON, answered: Boolean(context.gateRecord.answer) } })
 };
 const QUESTION_ANSWER = {
   ...GATE_ANSWER,
@@ -936,11 +960,14 @@ function goalWay(context, goal) {
   return reason === null ? { way: kind } : { state: "failed", kind, reason };
 }
 const recordState = (context) => effectiveState(context.continuationRecord ?? null);
+const TAKEN_CONTINUE = "A session already took this answer.";
+const answerTaken = (context) => Boolean(context.asker?.taken) || context.gateRecord?.reason === TAKEN_REASON;
 function continueUnavailable(context) {
   const c = context.continuation;
   if (c?.shipped && (context.kind === "approval" || context.kind === "note-gate")) return shippedActionReason(c.shipped);
   if (context.ambiguous) return context.ambiguous;
   if (!context.gateRecord.answer) return "Answer the question first.";
+  if (answerTaken(context)) return TAKEN_CONTINUE;
   if (context.asker?.state === "waiting") return "A session waits on this question, so it reads your answer.";
   if (context.asker?.state === "open") return "The session that asked is open, so it reads your answer when it gets a message.";
   if (context.asker?.launched || context.launchedGate) return LAUNCHED_ASKER;
@@ -1043,6 +1070,12 @@ const GATE_CONTINUE = {
         const winner = await readContinuation(projectRoot, key);
         const reason = `${winner?.machine.host ?? "Another computer"} is continuing the work.`;
         throw fail("action_unavailable", reason, { reason });
+      }
+      const parsed = parseTarget(context.reference);
+      if (parsed && await takenSince(projectRoot, parsed, env)) {
+        await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {
+        });
+        throw fail("action_unavailable", TAKEN_CONTINUE, { reason: TAKEN_CONTINUE });
       }
     }
     const record = claim.record;
@@ -1766,7 +1799,8 @@ function view(definition, context) {
     available: reason === null,
     reason,
     confirm: definition.confirm(context),
-    revision: definition.revision(context)
+    revision: definition.revision(context),
+    ...definition.setBy ? { setBy: definition.setBy(context) } : {}
   };
 }
 const definitionsFor = (kind) => ACTIONS.filter((definition) => definition.kinds.includes(kind));
@@ -2107,6 +2141,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       });
       claim = null;
     }
+    if (definition.id === "initiative.autonomy" && applied) await appendAutonomyEntry(projectRoot, parsed.initiative, reviewAppAutonomyEntry(applied, machineLabel()), { strict: false });
   }
   const continued = claim && applied ? await continueAnswer({ projectRoot, parsed, read, claimed: claim.record, goal, env, indexer, checkouts, readOptions, by: applied.by, via: applied.via }) : null;
   if (parsed.kind === "approval") {
@@ -2139,6 +2174,7 @@ async function continueTargeted({ projectRoot, reference, env = process.env }) {
   return serializeContinuation(projectRoot, key, async () => {
     const context = await readTarget(projectRoot, parsed, prismIndexer, void 0, env).catch(() => null);
     if (!context?.gateRecord?.answer || !context.machine || !context.continuation) return null;
+    if (answerTaken(context)) return null;
     const record = context.continuationRecord ?? null;
     if (!record?.target || effectiveState(record) !== "pending" || record.target.machine.id !== context.machine.id || !continuesHere(context)) return null;
     const kind = record.target.kind;
@@ -2149,10 +2185,19 @@ async function continueTargeted({ projectRoot, reference, env = process.env }) {
     if (!await remoteLastReached(projectRoot)) return null;
     const claim = await claimContinuation(projectRoot, key, record.answer, env, { target: record.target, answeredBy: record.answeredBy, sentBy: record.sentBy, expected: record });
     if (!claim || await confirmContinuationClaim(projectRoot, key, claim) !== "won") return null;
+    if (await takenSince(projectRoot, parsed, env)) {
+      await restoreContinuation(projectRoot, key, claim.record, claim.previous).catch(() => {
+      });
+      return null;
+    }
     const goal = { mode: "target", option: { kind, machine: { id: record.target.machine.id, host: record.target.machine.host, thisMachine: true } }, ...sentHere ? {} : { failure: reason } };
     const history = continueHistory({ projectRoot, reference: context.reference, initiative: c.initiative ?? null, by: await authorOf(projectRoot), via: "review-app" });
     return (await continueClaimed({ projectRoot, context, env, claimed: claim.record, goal, record: history })).continuation;
   });
+}
+async function takenSince(projectRoot, parsed, env) {
+  const again = await readTarget(projectRoot, parsed, prismIndexer, void 0, env).catch(() => null);
+  return again ? answerTaken(again) : false;
 }
 async function continueAnswer({ projectRoot, parsed, read, claimed, goal, env, indexer, checkouts, readOptions, by, via, readAgain = readTarget }) {
   let context;

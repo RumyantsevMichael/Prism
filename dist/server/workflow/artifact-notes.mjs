@@ -10,6 +10,7 @@ import { ARTIFACT_NOTE_FILE, FILES_PER_NOTE_MAX, NOTES_PER_ARTIFACT_MAX, resolve
 import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStart } from "../review/public/views/document-blocks.js";
+import { storeFileOf } from "./store-reads.mjs";
 const NOTE_TEXT_MAX = 4e3;
 const NOTE_WORDS_MAX = 1e3;
 const MENTION_TOKENS_MAX = NOTE_TEXT_MAX;
@@ -120,6 +121,11 @@ function storedChange(name, bytes) {
   return value;
 }
 async function readNoteFile(target) {
+  const kept = storeFileOf(target);
+  if (kept) {
+    const file = await kept.layer.file(kept.relative, NOTE_FILE_MAX).catch(() => null);
+    return file?.bytes ?? null;
+  }
   if (!constants.O_NOFOLLOW && !(await lstat(target).catch(() => null))?.isFile()) return null;
   let handle;
   try {
@@ -960,7 +966,7 @@ async function answerQuestionGate(seen, scope, address, id, { choice = null, not
     if (!storePathFits(relative)) throw fail("artifact_path_too_long", "The question lies at a location too long for its answer's file to fit a store path, so nothing was recorded.");
     files.push({ target: await resolveStatusFile(seen, relative), bytes, name, at, value });
   }
-  for (const { target, bytes } of files) {
+  for (const { target, bytes } of files.slice().reverse()) {
     await mkdir(path.dirname(target), { recursive: true });
     await writeAtomically(target, bytes);
   }

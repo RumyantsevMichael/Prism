@@ -10,16 +10,18 @@ import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NAME_FORM, ARTIFACT_NOTES, ARTIFACTS, ARTIFACT_STATUS, artifactAddress, artifactLocation, artifactPathOf, componentScope, holdsArtifactPaths, IDENTITY_FILE_MAX, identityContent, identityOf, kindInScope, ARTIFACT_LOCATION_BYTES_MAX, letterCaseKey, locationArtifact, locationExcess, locationIdentity, locationLimits, storePathFits, malformedArtifactName, newIdentity, normalizeArtifactPath, repositoryScope, scopeFolder, STORE_NAME_BYTES_MAX, uniqueIdentities, windowsDeviceName, WORKSPACE_SCOPE, wellFormedName } from "./artifact-paths.mjs";
-import { acceptanceOf, acceptAtShip, acceptedLocation, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
+import { acceptanceOf, acceptAtShip, acceptedLocation, latestAnsweredGate, SHIPPED_REASON, supersededReason, acceptedWhenMoved, answerApproval, askApproval, decidedRecord, decideDraft, DRAFT_STATUS, hasStatus, linkedPaths, movedWithoutAcceptance, newRecord, notAStatusArtifact, parseRecord, retiredRecord, lastAnsweredApproval, rewriteStatusLines, serializeRecord, statusFields, statusMismatch, statusRecordLocation, waitableGates, withAcceptedVersion, withdrawApproval, writtenStatus as writtenStatusOf } from "./artifact-status.mjs";
 import { ComponentError, readComponents } from "./components.mjs";
 import { migrationSources, proposedFile, sourceQuestions } from "./proposed-files.mjs";
-import { checkArtifactFolders, folderChecks, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, withArtifactStoreLock } from "./record-store.mjs";
+import { checkArtifactFolders, noteToolCallWrite, recordStoreOf, repositoryScopes, resolveArtifactFile, resolveStatusFile, seenScopes, statusFileResolver, storeFolderChecks, storePathsChanged, withArtifactStoreLock } from "./record-store.mjs";
 import { pruneArtifactFolders, runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { StoreReadError, storeFileOf, storePathsWritten, storeReads } from "./store-reads.mjs";
 import { declaredView } from "./view-declarations.mjs";
-import { resolveLinks } from "../review/artifact-links.mjs";
+import { agentRecorder, approvalResolution, recordApprovalResolutions, reviewAppResolution } from "./gate-resolutions.mjs";
+import { markdownLinks, resolveLinks } from "../review/artifact-links.mjs";
 const PAGE_LINES = 2e3;
 const PAGE_BYTES = 64 * 1024;
 const LIST_MAX = 2e3;
@@ -98,7 +100,7 @@ const SCOPE_TEXT = `scope is "workspace", "repository" for this checkout's repos
 const ARTIFACT_TOOLS = Object.freeze([
   {
     name: "get_artifact",
-    description: `In a project whose .prism/workflow.md names a record store, read a descriptive artifact the store holds: a requirement, an ADR, a plan file such as slice.md, the glossary, or the roadmap view. Address it by the project-relative path that the configured Requirements, ADRs, Plans, Glossary, and Roadmap paths give it; feature files, the user guide, tests, and code stay in the checkout and are refused with not_an_artifact. Every name below a configured folder, and the configured Glossary and Roadmap file names, must begin with an ASCII letter or digit, hold only ASCII letters, digits, ".", "_", and "-", not end in "." or ".lock", and be no Windows device name such as con, aux, nul, com1, or lpt1 before its first "."; any other is refused with artifact_name_invalid, data.invalidName holding the first such name, and listings leave such files out. A file read returns path, scope, kind, version (sha256 of its bytes, which update_artifact takes as expectedVersion), bytes, totalLines, offset, content, and nextOffset: content is whole lines from offset (1-based) up to limit lines (default 2000) and 64 KiB, at least one line, so read again from nextOffset until it is null. A requirement or ADR also returns status, its recorded status, which only a person's answer at a gate changes, and statusMismatch with written, recorded, and a message when its Status: line says otherwise; every file returns acceptedVersion and changedSinceAccepted against the bytes a person last accepted, acceptedFrom { migration, at } when a format migration run recorded that version as it migrated a decided artifact, approval once one is recorded, latestAnswer with the gate, status, choice (approve or request-changes), note, answeredAt, by, and entry (the id of the review app's history entry that applied it) of the person's latest answer at an approval gate, so requested changes reach an agent that no longer waits, and accepted true reads those accepted bytes. Every file read also returns comments, the people's comments on the file from the review browser, oldest first and including those a store sync brought from other machines, each with id, version (the version it was made on), line, text, author (name and host), at, and entry (the id of the review app's history entry that applied it), at most 20 in one read, with totalComments, the number of all of them, and nextCommentOffset, the 1-based position of the first one left out, or null; read the rest with commentOffset (1-based, default 1) set to nextCommentOffset until it is null. The comments move with the file to another scope and are removed with it. Every file read also returns blocks, in index order each whole block of the version it returns that overlaps its returned lines, also one that starts before or ends after them, numbered as in the whole version, with text and shown null for a block whose text holds more than 64 KiB, and notes, the notes people and agents wrote at those blocks or at words within one, at most 20 from noteOffset (1-based, default 1), with totalNotes and nextNoteOffset, as update_notes describes them; read and reply to a document's notes before you change it. Every read also returns location, the artifact's place below artifacts/ in the store. A read of a Markdown file also returns links, each relative link on the returned lines with its line and href, resolved as the review browser resolves it: { location, scope, path } of the store artifact it names, scope being its scope label, so read it by that location rather than by a path worked out from where the artifact sits; { file, repository } of a file outside the store, with exists, whether this checkout holds it, when this checkout is of that repository; or location null with reason not_found, or ambiguous with candidates, the locations of every artifact it could name. A read of a plan file that its folder's slice.md declares in its ## Views section also returns view: { kind, question, clauses, contract, note }, where clauses are the contract clause numbers the view cites, contract is the path of the nearest slice.md with a Contract in its folder or a folder above it inside the Plans folder, and note says that where the view and the contract differ, the contract decides; any other file has no view. Without path, or with a folder, it lists the artifacts of every scope the store holds below it: the workspace scope, each repository's scope, and each component scope, also those of other repositories, each with path, location, scope, kind, version, bytes, and status for a requirement or ADR, sorted by path and then scope label, at most 2000 with truncated true when more exist, and indexedAt, the time of the index the listing answers from, which Prism refreshes after each store sync and artifact write and once it is a minute old. An entry's path is where this checkout's configured folder of its kind puts it, or null when this checkout configures no path for its kind, and entries without a path list last; read one of those by location. label names one scope by the label listings report, such as workspace, a repository's name, or <repository>/<component>, and with path reads that scope's artifact; an unknown label is refused with scope_unknown and data.scopes listing the labels the store holds, and label with scope or component is refused with scope_invalid. location, a listing entry's location, reads the artifact there in place of path, and with path, label, scope, or component is refused with scope_invalid. A path that more than one scope holds is refused with artifact_ambiguous, data.scopes listing every holding scope's label, until label picks one; scope and component still name only this checkout's own scopes: ${SCOPE_TEXT}. Refusals: artifact_not_found, artifact_not_text, scope_invalid, component_unknown, store_not_configured when the project has no store, and the store's own refusal, such as store_unavailable or a repository name refusal, when it cannot be used. Reads never change a checkout file. In the session of a format migration run, whose Prism server serves only that run, get_artifact reads only an artifact of the run's set or a file of the set's type under that type's configured path, by its extension and name rules, reads such a checkout file, also without a store, as { path, scope: null, content, version }, and refuses every other path, every dot-file, and everything in a dot-folder, such as .env, .prism, or .git/config, with migration_scope.`,
+    description: `In a project whose .prism/workflow.md names a record store, read a descriptive artifact the store holds: a requirement, an ADR, a plan file such as slice.md, the glossary, or the roadmap view. Address it by the project-relative path that the configured Requirements, ADRs, Plans, Glossary, and Roadmap paths give it; feature files, the user guide, tests, and code stay in the checkout and are refused with not_an_artifact. Every name below a configured folder, and the configured Glossary and Roadmap file names, must begin with an ASCII letter or digit, hold only ASCII letters, digits, ".", "_", and "-", not end in "." or ".lock", and be no Windows device name such as con, aux, nul, com1, or lpt1 before its first "."; any other is refused with artifact_name_invalid, data.invalidName holding the first such name, and listings leave such files out. A file read returns path, scope, kind, version (sha256 of its bytes, which update_artifact takes as expectedVersion), bytes, totalLines, offset, content, and nextOffset: content is whole lines from offset (1-based) up to limit lines (default 2000) and 64 KiB, at least one line, so read again from nextOffset until it is null. A requirement or ADR also returns status, its recorded status, which only a person's answer at a gate changes, and statusMismatch with written, recorded, and a message when its Status: line says otherwise; every file returns acceptedVersion and changedSinceAccepted against the bytes a person last accepted, acceptedFrom { migration, at } when a format migration run recorded that version as it migrated a decided artifact, approval once one is recorded, latestAnswer with the gate, status, choice (approve or request-changes), note, answeredAt, by, and entry (the id of the review app's history entry that applied it) of the person's latest answer at an approval gate, so requested changes reach an agent that no longer waits, with resolution, how that gate ended in the form get_coordination_state gives its gates' resolutions, recorded beside the gate in the store or, for an answer given before Prism recorded resolutions, read from the status record with recorded false, and accepted true reads those accepted bytes. Every file read also returns comments, the people's comments on the file from the review browser, oldest first and including those a store sync brought from other machines, each with id, version (the version it was made on), line, text, author (name and host), at, and entry (the id of the review app's history entry that applied it), at most 20 in one read, with totalComments, the number of all of them, and nextCommentOffset, the 1-based position of the first one left out, or null; read the rest with commentOffset (1-based, default 1) set to nextCommentOffset until it is null. The comments move with the file to another scope and are removed with it. Every file read also returns blocks, in index order each whole block of the version it returns that overlaps its returned lines, also one that starts before or ends after them, numbered as in the whole version, with text and shown null for a block whose text holds more than 64 KiB, and notes, the notes people and agents wrote at those blocks or at words within one, at most 20 from noteOffset (1-based, default 1), with totalNotes and nextNoteOffset, as update_notes describes them; read and reply to a document's notes before you change it. Every read also returns location, the artifact's place below artifacts/ in the store. A read of a Markdown file also returns links, each relative link on the returned lines with its line and href, resolved as the review browser resolves it: { location, scope, path } of the store artifact it names, scope being its scope label, so read it by that location rather than by a path worked out from where the artifact sits; { file, repository } of a file outside the store, with exists, whether this checkout holds it, when this checkout is of that repository; or location null with reason not_found, or ambiguous with candidates, the locations of every artifact it could name. A read of a plan file that its folder's slice.md declares in its ## Views section also returns view: { kind, question, clauses, contract, note }, where clauses are the contract clause numbers the view cites, contract is the path of the nearest slice.md with a Contract in its folder or a folder above it inside the Plans folder, and note says that where the view and the contract differ, the contract decides; any other file has no view. Without path, or with a folder, it lists the artifacts of every scope the store holds below it: the workspace scope, each repository's scope, and each component scope, also those of other repositories, each with path, location, scope, kind, version, bytes, and status for a requirement or ADR, sorted by path and then scope label, at most 2000 with truncated true when more exist, and indexedAt, the time of the index the listing answers from, which Prism refreshes at the first read after an artifact write or a store sync that changed files, made by any Prism process on this machine; a file added, changed, or removed by hand in the store's folder shows after the next store sync that changes it or a restart. An entry's path is where this checkout's configured folder of its kind puts it, or null when this checkout configures no path for its kind, and entries without a path list last; read one of those by location. label names one scope by the label listings report, such as workspace, a repository's name, or <repository>/<component>, and with path reads that scope's artifact; an unknown label is refused with scope_unknown and data.scopes listing the labels the store holds, and label with scope or component is refused with scope_invalid. location, a listing entry's location, reads the artifact there in place of path, and with path, label, scope, or component is refused with scope_invalid. A path that more than one scope holds is refused with artifact_ambiguous, data.scopes listing every holding scope's label, until label picks one; scope and component still name only this checkout's own scopes: ${SCOPE_TEXT}. Refusals: artifact_not_found, artifact_not_text, scope_invalid, component_unknown, store_not_configured when the project has no store, and the store's own refusal, such as store_unavailable or a repository name refusal, when it cannot be used. Reads never change a checkout file. In the session of a format migration run, whose Prism server serves only that run, get_artifact reads only an artifact of the run's set or a file of the set's type under that type's configured path, by its extension and name rules, reads such a checkout file, also without a store, as { path, scope: null, content, version }, and refuses every other path, every dot-file, and everything in a dot-folder, such as .env, .prism, or .git/config, with migration_scope.`,
     inputSchema: GET_ARTIFACT_SCHEMA,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
@@ -209,6 +211,16 @@ async function fileAbove(base, target, memo) {
 }
 async function readStored(target, base = null, memo = null, max = READ_MAX) {
   if (await locationKind(target, base, memo) !== "file") return null;
+  const kept = storeFileOf(target);
+  if (kept) {
+    try {
+      const file = await kept.layer.file(kept.relative, Math.min(max, READ_MAX), { hash: true });
+      return file === null ? null : { bytes: file.bytes, size: file.size, version: file.version };
+    } catch (error) {
+      if (!(error instanceof StoreReadError)) throw error;
+      throw /is not a regular file/.test(error.message) ? notRegular() : fail(error.code, error.message);
+    }
+  }
   let handle;
   try {
     handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
@@ -362,6 +374,7 @@ function baseFor(seen, target) {
 const writeChecks = () => ({ folders: /* @__PURE__ */ new Set(), missing: { has: () => false, add: () => {
 } }, reals: /* @__PURE__ */ new Map() });
 const resolveAgain = (seen, target, writes = null) => {
+  storePathsChanged([target]);
   const fresh = { ...seen, folderChecks: writes };
   return baseFor(seen, target) === seen.base ? resolveArtifactFile(fresh, path.relative(seen.base, target).split(path.sep).join("/"), { fresh: writes === null }) : resolveStatusFile(fresh, path.relative(seen.store.base, target).split(path.sep).join("/"), { fresh: writes === null });
 };
@@ -467,6 +480,7 @@ async function readByLocation(seen, input) {
   return readResult(seen, input, { file, name: file ?? location, scope, address: { ...address, path: file ?? location }, record });
 }
 async function artifactLinks(seen, scope, location, content) {
+  if (!markdownLinks(content).length) return [];
   const index = await artifactIndex(seen, seen.all);
   const held = new Map(index.entries.map((entry) => [entry.location, entry]));
   const repository = scope.repository ?? seen.repository ?? null;
@@ -504,6 +518,8 @@ async function readResult(seen, input, { file, name, scope, address, record }) {
   const read = page(content, offset, input.limit ?? PAGE_LINES);
   const mismatch = input.accepted ? null : statusMismatch(address.kind, name, content, status);
   const view = address.kind === "plans" && file ? await declaredView(input.projectRoot, file, { plans: (await readWorkflowConfig(input.projectRoot)).paths?.plans ?? null }).catch(() => null) : null;
+  const fields = statusFields(address.kind, status, record.version);
+  if (fields.latestAnswer) fields.latestAnswer = { ...fields.latestAnswer, resolution: await approvalResolution(seen.root, latestAnsweredGate(status), status) };
   const location = artifactLocation(scope, address);
   const last = read.nextOffset === null ? read.totalLines : read.nextOffset - 1;
   const links = name.toLowerCase().endsWith(".md") ? (await artifactLinks(seen, scope, location, content)).filter((link) => link.line >= offset && link.line <= last) : null;
@@ -518,7 +534,7 @@ async function readResult(seen, input, { file, name, scope, address, record }) {
     offset,
     content: read.content,
     nextOffset: read.nextOffset,
-    ...statusFields(address.kind, status, record.version),
+    ...fields,
     ...mismatch ? { statusMismatch: mismatch } : {},
     ...input.accepted ? { accepted: true } : {},
     ...view ? { view } : {},
@@ -726,8 +742,17 @@ function realizes(shipped, file, bytes) {
 }
 const requirementWarnings = (kind, bytes) => kind === "requirements" ? { warnings: bytes ? implementationText(bytes) : [] } : {};
 const isRecordValue = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-async function applyOperations(seenStore, checked, { held = null, noteWrites = false, formatCheck = { unknownAside: false, appliedMigration: null } } = {}) {
-  const seen = { ...seenStore, folderChecks: folderChecks() };
+async function applyOperations(seenStore, checked, options = {}) {
+  const changing = /* @__PURE__ */ new Set();
+  try {
+    return await applyChecked(seenStore, checked, options, changing);
+  } finally {
+    storePathsChanged([...changing]);
+    storePathsWritten([...changing]);
+  }
+}
+async function applyChecked(seenStore, checked, { held = null, noteWrites = false, formatCheck = { unknownAside: false, appliedMigration: null } }, changing) {
+  const seen = { ...seenStore, folderChecks: storeFolderChecks(seenStore.store.base) };
   const listed = /* @__PURE__ */ new Map();
   const original = /* @__PURE__ */ new Map();
   const state = /* @__PURE__ */ new Map();
@@ -747,6 +772,8 @@ async function applyOperations(seenStore, checked, { held = null, noteWrites = f
     if (held2.length > 1) throw ambiguous(file, held2);
     return held2[0] ?? null;
   };
+  const ended = [];
+  const agentClosing = (gate, reason, at) => ({ gate, outcome: "closed", resolver: "agent", evidence: { reason }, recordedBy: null, at: typeof at === "string" ? at : void 0 });
   const statusOf = async (scope, address) => {
     const target = await resolveStatusFile(seen, statusRecordLocation(scope, address));
     const held2 = await read(target);
@@ -937,6 +964,7 @@ async function applyOperations(seenStore, checked, { held = null, noteWrites = f
       const context = approvalContext(operation.context, item.citing, warned.warnings ?? []);
       const asked = askApproval(address.kind, file, status.record, { status: operation.status, question: operation.question, context, version: source.record.version, initiative: operation.initiative, slice: operation.slice, ...item.shipped ? { shipped: item.shipped } : {} });
       setStatus(status.target, file, asked.record);
+      for (const earlier of status.record.pending) ended.push(agentClosing(earlier, supersededReason(asked.gate.id), asked.gate.askedAt));
       artifacts.push({ path: file, scope: source.scope, version: source.record.version, gate: asked.gate.id, ...item.citing !== void 0 ? { citedBy: item.citing } : {}, ...warned });
     } else if (operation.op === "decide") {
       const status = await statusOf(source.scope, address);
@@ -972,12 +1000,14 @@ async function applyOperations(seenStore, checked, { held = null, noteWrites = f
         record = withAcceptedVersion(record, version2, { event: "accepted", gate: answered.gate.id, at: answered.gate.answer.answeredAt });
       }
       setStatus(status.target, file, record);
+      ended.push({ gate: answered.gate, ...reviewAppResolution({ kind: "approval", answer: { choice: answered.gate.answer.choice, note: answered.gate.answer.note }, entry: operation.answer.entry }) });
       artifacts.push({ path: file, scope: source.scope, version: version2, gate: answered.gate });
       if (answered.text !== null) noteFormatted(file, source.scope, address);
     } else if (operation.op === "withdraw_approval") {
       const status = await statusOf(source.scope, address);
       const withdrawn = withdrawApproval(status.record, operation.withdrawal);
       setStatus(status.target, file, withdrawn.record);
+      ended.push({ gate: withdrawn.gate, ...reviewAppResolution({ kind: "approval", entry: operation.withdrawal.entry }) });
       artifacts.push({ path: file, scope: source.scope, version: source.record.version, gate: withdrawn.gate });
     } else if (operation.op === "accept_at_ship") {
       const status = await statusOf(source.scope, address);
@@ -988,6 +1018,7 @@ async function applyOperations(seenStore, checked, { held = null, noteWrites = f
       names.set(source.target, file);
       await keepAccepted(file, next);
       setStatus(status.target, file, accepted.record);
+      for (const gate of status.record.pending) ended.push(agentClosing(gate, SHIPPED_REASON, operation.ship.at));
       artifacts.push({ path: file, scope: source.scope, version: accepted.record.acceptedVersion });
       noteFormatted(file, source.scope, address);
     } else if (operation.op === "retire") {
@@ -1059,14 +1090,18 @@ async function applyOperations(seenStore, checked, { held = null, noteWrites = f
   }
   const changed = [...state].filter(([target, record]) => (record?.version ?? null) !== (original.get(target)?.version ?? null));
   const clearing = [...strays].filter(([target]) => names.has(target));
+  for (const [target] of changed) changing.add(target);
+  for (const [, stray] of clearing) changing.add(stray);
   await checkLayout(seen, changed.filter(([target, record]) => record !== null && !strays.has(target)), state, names);
   seen.folderChecks = null;
+  for (const [, stray] of clearing) await resolveAgain(seen, stray);
   for (const [, stray] of clearing) {
     if ((await lstat(stray).catch(() => null))?.isSymbolicLink()) throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
     await rm(stray, { recursive: true, force: true });
     await pruneArtifactFolders(baseFor(seen, stray), stray);
   }
   const writes = writeChecks();
+  for (const [target] of changed) await resolveAgain(seen, target, writes);
   for (const [target, record] of changed.filter(([, record2]) => record2 !== null)) {
     await mkdir(path.dirname(target), { recursive: true });
     await resolveAgain(seen, target, writes);
@@ -1080,6 +1115,10 @@ async function applyOperations(seenStore, checked, { held = null, noteWrites = f
   if (changed.length || clearing.length) {
     await markArtifactIndexStale(seen.store.base);
     if (seen.store.sync) scheduleRecordSync(seen.store.base);
+  }
+  if (ended.length) {
+    const recordedBy = ended.some((item) => item.recordedBy === null) ? await agentRecorder(seen.root) : null;
+    await recordApprovalResolutions(seen.root, ended.map((item) => item.recordedBy === null ? { ...item, recordedBy } : item));
   }
   return { artifacts, files: changed.map(([target]) => path.relative(seen.store.base, target).split(path.sep).join("/")) };
 }
@@ -1598,7 +1637,7 @@ function noteGateTarget(scope, location, gate) {
   return `note-gate:${scope.label}:${folder === "" ? location : location.slice(folder.length + 1)}#${gate}`;
 }
 const questionBlock = (block) => block ? { index: block.index, kind: block.kind, text: block.shown ?? null } : null;
-async function questionGates(projectRoot, { answered = false, now = Date.now() } = {}) {
+async function questionGates(projectRoot, { answered = false, older = false, now = Date.now() } = {}) {
   return refusing(async () => {
     await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
@@ -1611,7 +1650,7 @@ async function questionGates(projectRoot, { answered = false, now = Date.now() }
       const location = artifactLocation(entry.scope, address);
       const stored2 = await readStored(entry.target).catch(() => null);
       for (const item of found) {
-        const kept = answered ? item.gate.status === "answered" && now - (Date.parse(item.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS : item.gate.status === "pending";
+        const kept = answered ? item.gate.status === "answered" && now - (Date.parse(item.gate.answer.answeredAt) || 0) <= ANSWERED_APPROVAL_KEPT_MS !== older : item.gate.status === "pending";
         if (!kept) continue;
         gates.push({
           ...item.gate,
@@ -1669,9 +1708,10 @@ async function artifactQuestionGates(projectRoot, file, scope, component) {
     const held = await holders(seen, address, scopesFor(seen, address.kind, given));
     const gates = [];
     for (const entry of held) {
+      const location = artifactLocation(entry.scope, address);
       for (const { gate } of await questionGatesOf(seen, entry.scope, address)) {
         const { answer, withdrawn, ...rest } = gate;
-        gates.push({ ...rest, ...answer ? { answer } : {}, ...withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {} });
+        gates.push({ ...rest, target: noteGateTarget(entry.scope, location, gate.id), ...answer ? { answer } : {}, ...withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {} });
       }
     }
     return gates;
@@ -1799,12 +1839,14 @@ async function recordMovedStatus(seen, scope, address, written, bytes) {
     const version2 = artifactVersion(bytes);
     const kept = await resolveStatusFile(seen, acceptedLocation(version2));
     if (await locationKind(kept, baseFor(seen, kept)) === "missing") {
+      await resolveAgain(seen, kept);
       await mkdir(path.dirname(kept), { recursive: true });
       await resolveAgain(seen, kept);
       await writeAtomically(kept, bytes);
     }
     record = withAcceptedVersion(record, version2, { event: "moved", at: (/* @__PURE__ */ new Date()).toISOString() });
   }
+  await resolveAgain(seen, target);
   await mkdir(path.dirname(target), { recursive: true });
   await resolveAgain(seen, target);
   await writeAtomically(target, serializeRecord(record));
@@ -1898,7 +1940,7 @@ async function pendingApprovalGates(projectRoot) {
   });
 }
 const ANSWERED_APPROVAL_KEPT_MS = 7 * 24 * 60 * 60 * 1e3;
-async function answeredApprovalGates(projectRoot, now = Date.now()) {
+async function answeredApprovalGates(projectRoot, now = Date.now(), { older = false } = {}) {
   return refusing(async () => {
     await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
@@ -1908,10 +1950,10 @@ async function answeredApprovalGates(projectRoot, now = Date.now()) {
       const record = await statusRecordOf(seen, entry.scope, artifactAddress(seen.kinds, entry.path), resolve);
       const asked = (gate) => Date.parse(gate?.askedAt ?? "") || 0;
       const latest = Math.max(0, ...[...record.pending, ...record.closed].map(asked));
-      const current = record.closed.filter((gate) => gate.answer && asked(gate) === latest && now - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS);
+      const current = record.closed.filter((gate) => gate.answer && asked(gate) === latest && now - (Date.parse(gate.answer.answeredAt ?? "") || 0) <= ANSWERED_APPROVAL_KEPT_MS !== older);
       if (!current.length) continue;
       const stored2 = await readStored(entry.target).catch(() => null);
-      for (const gate of current) gates.push({ ...gate, artifact: { path: entry.path, scope: entry.scope, kind: entry.kind, title: documentTitle(stored2) }, recorded: record.status, current: stored2?.version ?? null, changed: stored2?.version !== gate.version });
+      for (const gate of current) gates.push({ ...gate, artifact: { path: entry.path, scope: entry.scope, kind: entry.kind, title: documentTitle(stored2) }, recorded: record.status, current: stored2?.version ?? null, changed: stored2?.version !== gate.version, resolution: await approvalResolution(seen.root, gate, record).catch(() => null) });
     }
     return gates.sort((left, right) => (Date.parse(right.answer.answeredAt) || 0) - (Date.parse(left.answer.answeredAt) || 0));
   });
@@ -2070,6 +2112,11 @@ async function storeNotesMentioning(projectRoot, item) {
   return refusing(async () => {
     await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
+    return derivedOf(seen, ["storeNotesMentioning", item], () => notesMentioningIn(seen, item));
+  });
+}
+async function notesMentioningIn(seen, item) {
+  {
     const found = [];
     for (const entry of await holdings(seen, "", null)) {
       const address = artifactAddress(seen.kinds, entry.path);
@@ -2077,7 +2124,7 @@ async function storeNotesMentioning(projectRoot, item) {
       for (const note of notes) found.push({ artifact: { path: entry.path, scope: entry.scope }, note });
     }
     return found.sort((left, right) => left.note.at < right.note.at ? -1 : left.note.at > right.note.at ? 1 : left.note.id < right.note.id ? -1 : left.note.id > right.note.id ? 1 : 0);
-  });
+  }
 }
 async function currentArtifact(seen, scope, address, name) {
   const { record } = await storedArtifactIn(seen, scope, address);
@@ -2102,6 +2149,24 @@ async function artifactApprovalGates(projectRoot, file, scope, component, { sinc
     if (held.length > 1) throw ambiguous(file, held);
     if (!held.length) throw notFound(file);
     return waitableGates(await statusRecordOf(seen, held[0].scope, address));
+  });
+}
+async function artifactApprovalResolutions(projectRoot, file, scope, ids) {
+  return refusing(async () => {
+    const { config, kinds } = await configuration(projectRoot);
+    const seen = await seenScopes(projectRoot);
+    const { address, given } = checkOperation(config, kinds, { op: "answer_approval", path: file, ...namedScope(seen, scope, void 0) });
+    const wanted = new Set(ids);
+    const resolutions = {};
+    for (const entry of await holders(seen, address, scopesFor(seen, address.kind, given))) {
+      const record = await statusRecordOf(seen, entry.scope, address);
+      for (const gate of [...record.pending, ...record.closed]) {
+        if (!wanted.has(gate.id) || resolutions[gate.id]) continue;
+        const resolution = await approvalResolution(seen.root, gate, record);
+        if (resolution) resolutions[gate.id] = resolution;
+      }
+    }
+    return resolutions;
   });
 }
 async function planSeen(seen, plan) {
@@ -2190,6 +2255,11 @@ async function unlinkedAdrs(projectRoot, plan, requirements) {
     const cited = new Set(requirements.filter((item) => typeof item === "string").map((item) => item.replace(/#.*$/, "")));
     if (plan === null || adrFolder === null || !cited.size) return [];
     const seen = await seenScopes(projectRoot);
+    return derivedOf(seen, ["unlinkedAdrs", plan, requirements], () => unlinkedAdrsIn(seen, plan, kinds, cited, adrFolder, folderOf));
+  });
+}
+async function unlinkedAdrsIn(seen, plan, kinds, cited, adrFolder, folderOf) {
+  {
     const wide = await planSeen(seen, plan);
     const resolve = manyReads(seen);
     const { linked } = await planLinkedAdrs(seen, wide, kinds, await readPlanSlices(wide, plan), { strict: false, resolve });
@@ -2216,7 +2286,7 @@ async function unlinkedAdrs(projectRoot, plan, requirements) {
       if (names.length) found.push({ path: entry.path, scope: entry.scope.label, requirements: names });
     }
     return found.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : left.scope < right.scope ? -1 : left.scope > right.scope ? 1 : 0);
-  });
+  }
 }
 async function retireArtifacts(projectRoot, items, { item, gate, at }) {
   return refusing(async () => {
@@ -2244,6 +2314,11 @@ async function storeLinkingArtifacts(projectRoot) {
   return refusing(async () => {
     await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
+    return derivedOf(seen, ["storeLinkingArtifacts"], () => linkingArtifactsIn(seen));
+  });
+}
+async function linkingArtifactsIn(seen) {
+  {
     const found = [];
     for (const entry of await holdings(seen, "", null)) {
       if (!["requirements", "adrs", "plans"].includes(entry.kind) || entry.kind === "plans" && path.posix.basename(entry.path) !== "slice.md") continue;
@@ -2253,15 +2328,21 @@ async function storeLinkingArtifacts(projectRoot) {
       found.push({ path: entry.path, scope: entry.scope, kind: entry.kind, links: linkedPaths(text2, entry.path) ?? [] });
     }
     return found;
-  });
+  }
+}
+async function derivedOf(seen, args, compute) {
+  const key = JSON.stringify([...args, seen.root, seen.repository, seen.kinds, seen.all.map((scope) => scope.label)]);
+  return structuredClone(await storeReads(seen.store.base).derived(key, compute));
 }
 async function linkedAdrProblems(projectRoot, plan) {
   return refusing(async () => {
     const { kinds } = await configuration(projectRoot);
     const seen = await seenScopes(projectRoot);
-    const wide = await planSeen(seen, plan);
-    const { ambiguous: ambiguous2 } = await planLinkedAdrs(seen, wide, kinds, await readPlanSlices(wide, plan), { strict: true, resolve: manyReads(seen) });
-    return { ambiguous: ambiguous2 };
+    return derivedOf(seen, ["linkedAdrProblems", plan], async () => {
+      const wide = await planSeen(seen, plan);
+      const { ambiguous: ambiguous2 } = await planLinkedAdrs(seen, wide, kinds, await readPlanSlices(wide, plan), { strict: true, resolve: manyReads(seen) });
+      return { ambiguous: ambiguous2 };
+    });
   });
 }
 async function initiativeArtifactStanding(projectRoot, plan) {
@@ -2435,6 +2516,7 @@ export {
   applyStoreRun,
   approvalGatesWithIds,
   artifactApprovalGates,
+  artifactApprovalResolutions,
   artifactAtLocation,
   artifactLinks,
   artifactQuestionGates,

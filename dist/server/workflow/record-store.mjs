@@ -6,7 +6,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
+import { gitTooOld, listSavedConflicts, listSavedCopies, onStoreFilesChanged, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
 import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
@@ -14,6 +14,7 @@ import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { knownStoreReads, onStoreEntriesDropped, StoreReadError, storeFileOf, storeLayers, storePathsWritten, storeReads, withStoreReadScope } from "./store-reads.mjs";
 import { beforeStoreWrite, checkStoreFormat, noteStoreFormat, STORE_FORMAT_BYTES_MAX, STORE_FORMAT_FILE, StoreFormatError } from "./store-format.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 const RECORD_DIRECTORY = ".prism";
@@ -29,6 +30,11 @@ const APPROVAL_ASKERS = "approval-askers";
 const CONTINUATIONS = "continuations";
 const APPROVAL_CONTINUATIONS = "approval-continuations";
 const ASKER_GATE = /^(?:gate|approval)-[0-9a-f]{8,32}$/;
+const RESOLUTIONS = "resolutions";
+const APPROVAL_RESOLUTIONS = "approval-resolutions";
+const ASKING_NAME = /^asking-[0-9a-f]{16}$/;
+const SETTINGS = "settings";
+const SETTING_NAMES = /* @__PURE__ */ new Set(["autonomy"]);
 const COMPUTERS = "computers";
 const COMPUTER_ID = /^machine-[0-9a-f]{16}$/;
 const COMPUTER_FILE = /^machine-[0-9a-f]{16}\.json$/;
@@ -73,6 +79,15 @@ function requireGate(value) {
   if (typeof value !== "string" || !ASKER_GATE.test(value)) throw fail("invalid_path", "The gate identifier must be a gate or approval gate id.");
   return value;
 }
+function requireAsking(value) {
+  if (typeof value !== "string" || !ASKING_NAME.test(value)) throw fail("invalid_path", "The asking must be asking- and 16 hexadecimal digits.");
+  return value;
+}
+const resolutionFile = (key) => key.asking === void 0 ? `${requireGate(key.gate)}.json` : `${requireGate(key.gate)}/${requireAsking(key.asking)}.json`;
+function requireSetting(value) {
+  if (typeof value !== "string" || !SETTING_NAMES.has(value)) throw fail("invalid_path", "The setting must be one whose changes Prism records, such as autonomy.");
+  return value;
+}
 function requireSlug(value, label) {
   if (typeof value !== "string" || !SLUG_PATTERN.test(value)) throw fail("invalid_path", `The ${label} identifier must use letters, digits, hyphens, or underscores.`);
   return value;
@@ -97,11 +112,14 @@ function recordPath(key) {
     return `${RECORD_DIRECTORY}/${COMPUTERS}/${key.id}.json`;
   }
   if (key?.kind === "asker" && key.initiative === void 0) return `${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/${requireGate(key.gate)}.json`;
+  if (key?.kind === "resolution" && key.initiative === void 0) return `${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/${resolutionFile(key)}`;
   if (key?.kind === "continuation" && key.initiative === void 0) return `${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/${requireGate(key.gate)}.json`;
   const initiative = requireSlug(key?.initiative, "initiative");
   if (key.kind === "initiative" || key.kind === "state" || key.kind === "work-item") return `${INITIATIVES}/${initiative}/${RECORD_FILES[key.kind]}`;
   if (key.kind === "claim") return `${INITIATIVES}/${initiative}/${CLAIMS}/${requireSlug(key.slice, "slice")}.json`;
   if (key.kind === "asker") return `${INITIATIVES}/${initiative}/${ASKERS}/${requireGate(key.gate)}.json`;
+  if (key.kind === "resolution") return `${INITIATIVES}/${initiative}/${RESOLUTIONS}/${resolutionFile(key)}`;
+  if (key.kind === "setting") return `${INITIATIVES}/${initiative}/${SETTINGS}/${requireSetting(key.setting)}.json`;
   if (key.kind === "continuation") return `${INITIATIVES}/${initiative}/${CONTINUATIONS}/${requireGate(key.gate)}.json`;
   if (!SLICE_KINDS.has(key.kind)) throw fail("invalid_path", `Unknown record kind ${key.kind}.`);
   const folder = `${INITIATIVES}/${initiative}/slices/${requireSlug(key.slice, "slice")}`;
@@ -114,6 +132,8 @@ function parseRecordPath(relative) {
   if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === TEST_COMMANDS && COMPONENT_NAME.test(parts[2]) && parts[3].endsWith(".json") && COMPONENT_NAME.test(parts[3].slice(0, -5))) return { kind: "test-commands", repository: parts[2], component: parts[3].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === COMPUTERS && COMPUTER_FILE.test(parts[2])) return { kind: "computer", id: parts[2].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_ASKERS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "asker", gate: parts[2].slice(0, -5) };
+  if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "resolution", gate: parts[2].slice(0, -5) };
+  if (parts.length === 4 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_RESOLUTIONS && ASKER_GATE.test(parts[2]) && parts[3].endsWith(".json") && ASKING_NAME.test(parts[3].slice(0, -5))) return { kind: "resolution", gate: parts[2], asking: parts[3].slice(0, -5) };
   if (parts.length === 3 && parts[0] === RECORD_DIRECTORY && parts[1] === APPROVAL_CONTINUATIONS && parts[2].endsWith(".json") && ASKER_GATE.test(parts[2].slice(0, -5))) return { kind: "continuation", gate: parts[2].slice(0, -5) };
   if (parts[0] !== RECORD_DIRECTORY || parts[1] !== "initiatives" || !SLUG_PATTERN.test(parts[2] ?? "")) return null;
   if (parts.length === 4 && parts[3] === RECORD_FILES.initiative) return { kind: "initiative", initiative: parts[2] };
@@ -121,6 +141,9 @@ function parseRecordPath(relative) {
   if (parts.length === 4 && parts[3] === RECORD_FILES["work-item"]) return { kind: "work-item", initiative: parts[2] };
   if (parts.length === 5 && parts[3] === CLAIMS && parts[4].endsWith(".json") && SLUG_PATTERN.test(parts[4].slice(0, -5))) return { kind: "claim", initiative: parts[2], slice: parts[4].slice(0, -5) };
   if (parts.length === 5 && parts[3] === ASKERS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "asker", initiative: parts[2], gate: parts[4].slice(0, -5) };
+  if (parts.length === 5 && parts[3] === RESOLUTIONS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4].slice(0, -5) };
+  if (parts.length === 6 && parts[3] === RESOLUTIONS && ASKER_GATE.test(parts[4]) && parts[5].endsWith(".json") && ASKING_NAME.test(parts[5].slice(0, -5))) return { kind: "resolution", initiative: parts[2], gate: parts[4], asking: parts[5].slice(0, -5) };
+  if (parts.length === 5 && parts[3] === SETTINGS && parts[4].endsWith(".json") && SETTING_NAMES.has(parts[4].slice(0, -5))) return { kind: "setting", initiative: parts[2], setting: parts[4].slice(0, -5) };
   if (parts.length === 5 && parts[3] === CONTINUATIONS && parts[4].endsWith(".json") && ASKER_GATE.test(parts[4].slice(0, -5))) return { kind: "continuation", initiative: parts[2], gate: parts[4].slice(0, -5) };
   if (parts[3] !== "slices" || !SLUG_PATTERN.test(parts[4] ?? "")) return null;
   const base = { initiative: parts[2], slice: parts[4] };
@@ -133,7 +156,7 @@ function parseRecordPath(relative) {
   return null;
 }
 function isManagedRecordFile(relative) {
-  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
+  if (relative === ROADMAP_RECORD || relative === PROJECT_SETTINGS_RECORD || relative.startsWith(`${INITIATIVES}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_ASKERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_CONTINUATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${APPROVAL_RESOLUTIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${COMPUTERS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_MIGRATIONS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${FORMAT_FINDINGS}/`) || relative.startsWith(`${RECORD_DIRECTORY}/${TEST_COMMANDS}/`)) return true;
   return relative.startsWith(`${RECORD_DIRECTORY}/`) && Object.hasOwn(HOUSEKEEPING, relative.slice(RECORD_DIRECTORY.length + 1));
 }
 const MIGRATION_FILE = /^(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}|[0-9a-f]{40,64})\.json$/;
@@ -156,6 +179,7 @@ function isStoreFile(relative) {
   if (names[0] === FORMAT_FINDINGS) return names.length === 2 && FORMAT_FINDING_FILE.test(names[1]);
   if (names[0] === REPOSITORIES) return names.length === 2 && names[1].endsWith(".json") && portableRepositoryName(names[1].slice(0, -".json".length));
   if (names[0] === APPROVAL_ASKERS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "asker";
+  if (names[0] === APPROVAL_RESOLUTIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "resolution";
   if (names[0] === TEST_COMMANDS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "test-commands";
   if (names[0] === APPROVAL_CONTINUATIONS) return parseRecordPath(`${RECORD_DIRECTORY}/${relative}`)?.kind === "continuation";
   if (names[0] === COMPUTERS) return names.length === 2 && COMPUTER_FILE.test(names[1]);
@@ -190,6 +214,8 @@ const STORE_FILE_BOUNDS = Object.freeze({
   claim: 64 * KiB,
   asker: 64 * KiB,
   continuation: 64 * KiB,
+  resolution: 64 * KiB,
+  setting: MiB,
   computer: 64 * KiB,
   runs: 4 * MiB,
   "test-commands": 4 * MiB,
@@ -216,12 +242,14 @@ function storeFileBound(relative) {
 function isStoreFolder(relative) {
   if (typeof relative !== "string") return false;
   const names = relative.split("/");
-  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
+  if (names.length === 1) return ["initiatives", APPROVAL_ASKERS, APPROVAL_CONTINUATIONS, APPROVAL_RESOLUTIONS, COMPUTERS, ARTIFACTS, ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY, ARTIFACT_MIGRATIONS, "migrations", FORMAT_MIGRATIONS, FORMAT_FINDINGS, REPOSITORIES, TEST_COMMANDS].includes(names[0]);
   if (names[0] === TEST_COMMANDS) return names.length === 2 && COMPONENT_NAME.test(names[1]);
   if (names[0] === ARTIFACTS || names[0] === ARTIFACT_STATUS || names[0] === ARTIFACT_COMMENTS || names[0] === ARTIFACT_NOTES || names[0] === ARTIFACT_IDENTITY) return names.slice(1).every(wellFormedName);
+  if (names[0] === APPROVAL_RESOLUTIONS) return names.length === 2 && ASKER_GATE.test(names[1]);
   if (names[0] !== "initiatives" || !SLUG_PATTERN.test(names[1])) return false;
   if (names.length === 2) return true;
-  if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === CONTINUATIONS || names[2] === "slices";
+  if (names.length === 3) return names[2] === CLAIMS || names[2] === ASKERS || names[2] === CONTINUATIONS || names[2] === RESOLUTIONS || names[2] === SETTINGS || names[2] === "slices";
+  if (names[2] === RESOLUTIONS) return names.length === 4 && ASKER_GATE.test(names[3]);
   return names[2] === "slices" && SLUG_PATTERN.test(names[3]) && (names.length === 4 || names.length === 5 && names[4] === "runs");
 }
 function inside(root, target) {
@@ -246,15 +274,17 @@ async function recordStoreOf(projectRootPath) {
 }
 const readScope = new AsyncLocalStorage();
 async function withRecordReads(action) {
-  const scope = { open: true, stores: /* @__PURE__ */ new Map(), synced: /* @__PURE__ */ new Map(), configs: /* @__PURE__ */ new Map(), folderChecks: folderChecks() };
+  const scope = { open: true, stores: /* @__PURE__ */ new Map(), synced: /* @__PURE__ */ new Map(), configs: /* @__PURE__ */ new Map(), missing: /* @__PURE__ */ new Set(), tables: /* @__PURE__ */ new Map() };
   try {
-    return await readScope.run(scope, action);
+    return await readScope.run(scope, () => withStoreReadScope(action));
   } finally {
     scope.open = false;
     scope.stores.clear();
     scope.synced.clear();
     scope.configs.clear();
-    scope.folderChecks = null;
+    scope.missing.clear();
+    for (const table of scope.tables.values()) scopeTables.delete(table);
+    scope.tables.clear();
   }
 }
 async function scopedWorkflowConfig(projectRootPath) {
@@ -290,10 +320,14 @@ async function recordStoreSummary(projectRootPath) {
     note: "This record lives in the project's record store, not in the checkout, and the store is shared with every checkout of the workspace; read and change it only through Prism's tools."
   };
 }
+function withLayer(store) {
+  storeReads(store.base);
+  return store;
+}
 async function resolveStore(projectRootPath) {
   const root = await projectRoot(projectRootPath);
   const checkoutless = checkoutlessRoots.get(root);
-  if (checkoutless) return { root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true };
+  if (checkoutless) return withLayer({ root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true });
   const config = await readWorkflowConfig(root);
   const { workspace } = config;
   const configured = workspace?.store ?? null;
@@ -302,25 +336,28 @@ async function resolveStore(projectRootPath) {
   if (isRemoteStore(configured)) {
     const base2 = await managedRecordStore(root, configured, (message, store) => fail("store_unavailable", message, { store }));
     if (inside(root, base2) || inside(base2, root)) throw fail("store_unavailable", `The clone ${base2} of the record store named under Workspace in .prism/workflow.md overlaps the project root. Keep the host's plugin data directory outside the project.`, { resolved: base2 });
-    return { root, base: base2, contain: base2, external: true, sync: workspace.sync === true };
+    return withLayer({ root, base: base2, contain: base2, external: true, sync: workspace.sync === true });
   }
   const transport = unknownTransport(configured);
   if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
-  let base;
-  try {
-    base = await realpath(resolved);
-  } catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes(error.code)) throw unavailable("does not exist. Create or clone the store there; Prism never creates it.");
-    throw error;
+  let base = currentScope() ? locatedStores.get(resolved) : void 0;
+  if (base === void 0) {
+    try {
+      base = await realpath(resolved);
+    } catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes(error.code)) throw unavailable("does not exist. Create or clone the store there; Prism never creates it.");
+      throw error;
+    }
+    if (!(await stat(base)).isDirectory()) throw unavailable("is not a directory. Create or clone the store there; Prism never creates it.");
+    locatedStores.set(resolved, base);
   }
-  if (!(await stat(base)).isDirectory()) throw unavailable("is not a directory. Create or clone the store there; Prism never creates it.");
   if (inside(root, base)) throw unavailable("is inside the project root. Place the store outside the project, so every checkout can share it.");
   if (inside(base, root)) throw unavailable("contains the project root. Place the store beside the project, so records and project files never share a folder.");
   const tooOld = workspace.sync === true ? await gitTooOld() : null;
   if (tooOld) throw unavailable(`has Store sync on. ${tooOld.replace(/; update Git\.$/, "; update Git, or turn Store sync off.")}`);
-  return { root, base, contain: base, external: true, sync: workspace.sync === true };
+  return withLayer({ root, base, contain: base, external: true, sync: workspace.sync === true });
 }
 async function checkedRepository(store) {
   const key = `${store.root}\0${store.base}`;
@@ -445,15 +482,18 @@ async function resolveRecordFile(projectRootPath, relative) {
   if (!store.external) return { root: projectRootPath, target: path.resolve(projectRootPath, relative) };
   return { root: store.contain, target: path.join(store.base, part) };
 }
-async function assertContained(root, target, label = "the project root", checks = null, { write = false } = {}) {
-  checks ??= write ? null : currentScope()?.folderChecks ?? null;
+async function assertContained(root, target, label = "the project root", checks = void 0, { write = false } = {}) {
+  if (write) storePathsChanged([target]);
+  if (checks === void 0) checks = write ? null : scopeOnlyChecks(root);
+  const epoch = checks?.epoch?.n;
   let current = path.dirname(target);
   while (true) {
     try {
       if (checks?.missing.has(current)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
       const real = checks?.reals.get(current) ?? await realpath(current);
-      if (!inside(root, real)) throw fail("invalid_path", `The record location resolves outside ${label}.`);
-      checks?.reals.set(current, real);
+      if (!inside(root, real)) storePathsChanged([current]);
+      if (!inside(root, real)) throw fail("invalid_path", label === "the record store" && inside(root, current) && current !== root ? `The store folder ${storeRelative_(root, current)} resolves outside the record store.` : `The record location resolves outside ${label}.`);
+      if (checks?.epoch?.n === epoch) checks?.reals.set(current, real);
       return;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
@@ -479,6 +519,19 @@ async function readStoreFileBytes(target, max) {
 }
 const oversizedRevision = (error) => createHash("sha256").update(`oversized:${error.size}`).digest("hex");
 async function readBytes(target, max) {
+  const kept = storeFileOf(target);
+  if (kept) {
+    let file;
+    try {
+      file = await kept.layer.file(kept.relative, max);
+    } catch (error) {
+      if (!(error instanceof StoreReadError)) throw error;
+      throw fail(error.code, /is not a regular file/.test(error.message) ? "A record must be a regular file." : error.message);
+    }
+    if (file === null) return null;
+    if (file.bytes === null) throw fail("artifact_too_large", `The record holds ${file.size} bytes, above the ${boundText(max)} that a store file of its kind may hold, so it is read as a damaged record.`, { tooLarge: true, size: file.size, bound: max });
+    return file.bytes;
+  }
   let handle;
   try {
     handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
@@ -901,6 +954,7 @@ async function artifactsInCheckout(projectRootPath) {
 async function storedFrozenTests(store) {
   const tests = /* @__PURE__ */ new Set();
   let names = [];
+  await checkListedFolder(store, path.join(store.base, "initiatives"));
   try {
     names = (await readdir(path.join(store.base, "initiatives"), { withFileTypes: true })).filter((entry) => entry.isDirectory() && SLUG_PATTERN.test(entry.name)).map((entry) => entry.name);
   } catch (error) {
@@ -909,7 +963,7 @@ async function storedFrozenTests(store) {
   for (const name of names) {
     let record;
     try {
-      record = parseStoreJson((await readBytes(physical(store, recordPath({ kind: "initiative", initiative: name })), STORE_FILE_BOUNDS.initiative))?.toString("utf8") ?? "null");
+      record = parseStoreJson((await readBytes(await checkedRecordFile(store, { kind: "initiative", initiative: name }), STORE_FILE_BOUNDS.initiative))?.toString("utf8") ?? "null");
     } catch {
       continue;
     }
@@ -1015,11 +1069,26 @@ async function openStore(projectRootPath, { write = false } = {}) {
   await scope.synced.get(store.base);
   return store;
 }
+async function checkedRecordFile(store, key) {
+  const target = physical(store, recordPath(key));
+  if (store.external) {
+    const checks = scopedChecks(store.base);
+    await assertUnlinked(store.base, target, checks);
+    await assertContained(store.contain, target, storeLabel(store), checks);
+  } else await assertContained(store.contain, target, storeLabel(store));
+  return target;
+}
 async function locate(projectRootPath, key, options) {
   const store = await openStore(projectRootPath, options);
   const relative = recordPath(key);
   const target = physical(store, relative);
-  await assertContained(store.contain, target, storeLabel(store));
+  if (store.external) {
+    const checks = options?.write ? null : scopedChecks(store.base);
+    await assertUnlinked(store.base, target, checks, { folder: key.kind === "runs" });
+    await assertContained(store.contain, target, storeLabel(store), checks);
+  } else {
+    await assertContained(store.contain, key.kind === "runs" ? path.join(target, "x") : target, storeLabel(store));
+  }
   const located = { root: store.root, path: relative, target };
   if (key.kind === "runs" || await regularFile(target)) return { store, located };
   const legacy = (await legacyLocations(store.root, store)).get(relative);
@@ -1032,8 +1101,15 @@ async function locateRecord(projectRootPath, key) {
   return (await locate(projectRootPath, key)).located;
 }
 async function readRecord(projectRootPath, key, { maxBytes = STORE_FILE_BOUNDS[key?.kind] ?? STORE_FILE_BOUNDS.artifact } = {}) {
-  const { located } = await locate(projectRootPath, key);
-  return { ...located, bytes: await readBytes(located.target, maxBytes) };
+  const { store, located } = await locate(projectRootPath, key);
+  try {
+    return { ...located, bytes: await readBytes(located.target, maxBytes) };
+  } catch (error) {
+    if (error.code === "invalid_path" && store.external && !("legacy" in located) && (await lstat(located.target).catch(() => null))?.isSymbolicLink()) {
+      throw linkedStoreFile(store.base, located.target);
+    }
+    throw error;
+  }
 }
 async function writeRecord(projectRootPath, key, contents) {
   const { store, located } = await locate(projectRootPath, key, { write: true });
@@ -1055,27 +1131,47 @@ async function removeRecord(projectRootPath, key) {
   await assertContained(store.contain, located.target, storeLabel(store), null, { write: true });
   if (!await regularFile(located.target)) return false;
   await ensureHousekeeping(store);
-  await rm(located.target, { force: true });
+  try {
+    await rm(located.target, { force: true });
+  } finally {
+    storePathsWritten([located.target]);
+  }
   await rmdir(path.dirname(located.target)).catch(() => {
   });
   if (store.sync) scheduleRecordSync(store.base);
   return true;
 }
 async function listClaimRecords(projectRootPath, initiative) {
-  const { located } = await locate(projectRootPath, { kind: "claim", initiative, slice: "x" });
-  const folder = path.dirname(located.target);
-  let names = [];
+  const { store, located } = await locate(projectRootPath, { kind: "claim", initiative, slice: "x" });
+  const claims = await listedFiles(store, path.dirname(located.target), (name) => name.endsWith(".json") && SLUG_PATTERN.test(name.slice(0, -5)), 64 * 1024);
+  return claims.map(({ name, bytes }) => ({ slice: name.slice(0, -5), bytes }));
+}
+async function listedFiles(store, folder, accept, max, { strict = false } = {}) {
+  let entries = [];
   try {
-    names = (await readdir(folder)).filter((name) => name.endsWith(".json") && SLUG_PATTERN.test(name.slice(0, -5))).sort();
+    entries = (await readdir(folder, { withFileTypes: true })).filter((entry) => accept(entry.name)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   } catch (error) {
     if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
   }
-  const claims = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), 64 * 1024).catch(() => null);
-    if (bytes !== null) claims.push({ slice: name.slice(0, -5), bytes });
+  const files = [];
+  for (const entry of entries) {
+    const target = path.join(folder, entry.name);
+    if (store.external && entry.isSymbolicLink()) throw linkedStoreFile(store.base, target);
+    let bytes;
+    try {
+      bytes = await readBytes(target, max);
+    } catch (error) {
+      if (store.external && error.code === "invalid_path" && (await lstat(target).catch(() => null))?.isSymbolicLink()) throw linkedStoreFile(store.base, target);
+      if (strict) throw error;
+      bytes = null;
+    }
+    if (bytes !== null) files.push({ name: entry.name, bytes });
   }
-  return claims;
+  return files;
+}
+async function listResolutionAskings(projectRootPath, key) {
+  const { located } = await locate(projectRootPath, { ...key, kind: "resolution", asking: "asking-0000000000000000" });
+  return (await folderNames(path.dirname(located.target), (name) => name.endsWith(".json") && ASKING_NAME.test(name.slice(0, -5)), { files: true })).map((name) => name.slice(0, -5));
 }
 async function appendRecord(projectRootPath, key, id, entry) {
   if (typeof id !== "string" || !ENTRY_ID.test(id)) throw fail("validation_failed", "An entry id must use letters, digits, dots, hyphens, or underscores.");
@@ -1094,69 +1190,27 @@ async function appendRecord(projectRootPath, key, id, entry) {
   return appended;
 }
 async function listFormatMigrationRecords(projectRootPath) {
-  const { located } = await locate(projectRootPath, { kind: "format-migration", id: "migration-00000000" });
-  const folder = path.dirname(located.target);
-  let names = [];
-  try {
-    names = (await readdir(folder)).filter((name) => FORMAT_MIGRATION_FILE.test(name)).sort();
-  } catch (error) {
-    if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
-  }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS["format-migration"]).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "format-migration", id: "migration-00000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => FORMAT_MIGRATION_FILE.test(name), STORE_FILE_BOUNDS["format-migration"]);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 async function listFormatFindingRecords(projectRootPath) {
-  const { located } = await locate(projectRootPath, { kind: "format-finding", id: "finding-0000000000000000" });
-  const folder = path.dirname(located.target);
-  let names = [];
-  try {
-    names = (await readdir(folder)).filter((name) => FORMAT_FINDING_FILE.test(name)).sort();
-  } catch (error) {
-    if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
-  }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS["format-finding"]).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "format-finding", id: "finding-0000000000000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => FORMAT_FINDING_FILE.test(name), STORE_FILE_BOUNDS["format-finding"]);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 async function listComputerRecords(projectRootPath) {
-  const { located } = await locate(projectRootPath, { kind: "computer", id: "machine-0000000000000000" });
-  const folder = path.dirname(located.target);
-  let names = [];
-  try {
-    names = (await readdir(folder)).filter((name) => COMPUTER_FILE.test(name)).sort();
-  } catch (error) {
-    if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
-  }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS.computer).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "computer", id: "machine-0000000000000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => COMPUTER_FILE.test(name), STORE_FILE_BOUNDS.computer);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 async function listRecordEntries(projectRootPath, key, { maxBytes = STORE_FILE_BOUNDS.runs } = {}) {
-  const { located } = await locate(projectRootPath, key);
-  let names = [];
-  try {
-    names = (await readdir(located.target)).filter((name) => name.endsWith(".json") && ENTRY_ID.test(name.slice(0, -5))).sort();
-  } catch (error) {
-    if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
-  }
-  const entries = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(located.target, name), maxBytes);
-    if (bytes !== null) entries.push({ id: name.slice(0, -5), entry: parseStoreJson(bytes.toString("utf8")) });
-  }
-  return entries;
+  const { store, located } = await locate(projectRootPath, key);
+  const entries = await listedFiles(store, located.target, (name) => name.endsWith(".json") && ENTRY_ID.test(name.slice(0, -5)), maxBytes, { strict: true });
+  return entries.map(({ name, bytes }) => ({ id: name.slice(0, -5), entry: parseStoreJson(bytes.toString("utf8")) }));
 }
-async function directoryNames(target) {
+async function directoryNames(store, target, { write = false } = {}) {
+  await checkListedFolder(store, target, { write });
   try {
     return (await readdir(target, { withFileTypes: true })).filter((entry) => entry.isDirectory() && SLUG_PATTERN.test(entry.name)).map((entry) => entry.name).sort();
   } catch (error) {
@@ -1164,10 +1218,14 @@ async function directoryNames(target) {
     throw error;
   }
 }
+async function checkListedFolder(store, folder, { write = false } = {}) {
+  if (store.external) await assertUnlinked(store.base, folder);
+  await assertContained(store.contain, path.join(folder, "x"), storeLabel(store), null, { write });
+}
 async function listInitiatives(projectRootPath) {
   const store = await openStore(projectRootPath);
   const ids = /* @__PURE__ */ new Set();
-  for (const initiative of await directoryNames(physical(store, INITIATIVES))) {
+  for (const initiative of await directoryNames(store, physical(store, INITIATIVES))) {
     for (const kind of ["initiative", "state"]) if (await regularFile(physical(store, recordPath({ kind, initiative })))) {
       ids.add(initiative);
       break;
@@ -1182,12 +1240,12 @@ async function listInitiatives(projectRootPath) {
 async function listWorkItemRecords(projectRootPath) {
   const store = await openStore(projectRootPath);
   const ids = [];
-  for (const item of await directoryNames(physical(store, INITIATIVES))) if (await regularFile(physical(store, recordPath({ kind: "work-item", initiative: item })))) ids.push(item);
+  for (const item of await directoryNames(store, physical(store, INITIATIVES))) if (await regularFile(physical(store, recordPath({ kind: "work-item", initiative: item })))) ids.push(item);
   return ids;
 }
 async function listSliceRecords(projectRootPath, initiative) {
   const store = await openStore(projectRootPath);
-  const slices = new Set(await directoryNames(path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"), "slices")));
+  const slices = new Set(await directoryNames(store, path.join(physical(store, INITIATIVES), requireSlug(initiative, "initiative"), "slices")));
   for (const relative of (await legacyLocations(store.root, store)).keys()) {
     const key = parseRecordPath(relative);
     if (key?.slice && key.initiative === initiative) slices.add(key.slice);
@@ -1202,11 +1260,18 @@ async function removeInitiativeRecords(projectRootPath, initiative) {
   await assertContained(store.contain, path.join(target, "x"), storeLabel(store), null, { write: true });
   if (store.external) await refuseFormatOf(store.base);
   await ensureHousekeeping(store);
+  try {
+    await removeInitiativeFiles(store, target, initiative);
+  } finally {
+    storePathsWritten([target]);
+  }
+}
+async function removeInitiativeFiles(store, target, initiative) {
   for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
   await rm(path.join(target, CLAIMS), { recursive: true, force: true });
   await rm(path.join(target, ASKERS), { recursive: true, force: true });
   await rm(path.join(target, CONTINUATIONS), { recursive: true, force: true });
-  for (const slice of await directoryNames(path.join(target, "slices"))) {
+  for (const slice of await directoryNames(store, path.join(target, "slices"), { write: true })) {
     const folder = path.join(target, "slices", slice);
     for (const entry of await readdir(folder)) if (entry !== "runs") await rm(path.join(folder, entry), { recursive: true, force: true });
     await rmdir(folder).catch(() => {
@@ -1227,7 +1292,7 @@ async function sliceDocumentFolder(projectRootPath, initiative, slice) {
   if (directory === null) return null;
   requireSlug(slice, "slice");
   const store = await recordStoreOf(root);
-  const bytes = await readBytes(physical(store, recordPath({ kind: "initiative", initiative })), STORE_FILE_BOUNDS.initiative).catch(() => null);
+  const bytes = await checkedRecordFile(store, { kind: "initiative", initiative }).then((target) => readBytes(target, STORE_FILE_BOUNDS.initiative)).catch(() => null);
   let rootSlice = initiative;
   try {
     const found = bytes && Object.entries(parseStoreJson(bytes.toString("utf8"))?.slices ?? {}).find(([, value]) => value?.parent === null)?.[0];
@@ -1298,10 +1363,10 @@ async function scopesOf(root, config, store) {
   const all = [...scopes, ...others].sort((left, right) => left.label < right.label ? -1 : left.label > right.label ? 1 : 0);
   return { root, config, kinds: artifactKinds(config), store, base, repository: store.repository, scopes, all };
 }
-async function folderNames(folder, form) {
+async function folderNames(folder, form, { files = false } = {}) {
   const named = typeof form === "function" ? form : (name) => form.test(name);
   try {
-    return (await readdir(folder, { withFileTypes: true })).filter((entry) => entry.isDirectory() && named(entry.name)).map((entry) => entry.name).sort();
+    return (await readdir(folder, { withFileTypes: true })).filter((entry) => (files ? entry.isFile() : entry.isDirectory()) && named(entry.name)).map((entry) => entry.name).sort();
   } catch (error) {
     if (["ENOENT", "ENOTDIR"].includes(error.code)) return [];
     throw error;
@@ -1320,33 +1385,100 @@ async function repositoryScopes(seen, repository) {
   }
   return [own, ...names.map((name) => componentScope(repository, name))];
 }
-async function assertUnlinked(base, target, checks = null) {
+async function assertUnlinked(base, target, checks = void 0, { folder = false } = {}) {
+  if (checks === void 0) checks = scopedChecks(base);
+  await knownStoreReads(base)?.current();
+  const epoch = checks?.epoch?.n;
   const relative = path.relative(base, target);
   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) throw fail("invalid_path", "The artifact location resolves outside the record store.");
   let current = base;
   const parts = relative.split(path.sep);
   for (const [index, part] of parts.entries()) {
     current = path.join(current, part);
-    const above = checks !== null && index < parts.length - 1;
-    if (above && checks.folders.has(current)) continue;
-    if (above && checks.missing.has(current)) return;
+    const above = index < parts.length - 1;
+    if (above && checks?.folders.has(current)) continue;
+    if (above && checks?.missing.has(current)) return;
     let info;
     try {
       info = await lstat(current);
     } catch (error) {
       if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
-      if (above) checks.missing.add(current);
+      if (above) checks?.missing.add(current);
       return;
     }
-    if (info.isSymbolicLink()) throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    if (above && info.isDirectory()) checks.folders.add(current);
+    if (info.isSymbolicLink()) storePathsChanged([current]);
+    if (info.isSymbolicLink()) throw fail("invalid_path", `The store ${above || folder ? "folder" : "file"} ${storeRelative_(base, current)} is a symbolic link, which Prism does not follow.`);
+    if (above && info.isDirectory() && checks?.epoch?.n === epoch) checks?.folders.add(current);
   }
 }
+const storeRelative_ = (base, target) => path.relative(base, target).split(path.sep).join("/");
+const linkedStoreFile = (base, target) => fail("invalid_path", `The store file ${storeRelative_(base, target)} is a symbolic link, which Prism does not follow.`);
+const folderTables = {
+  get size() {
+    return storeLayers().length;
+  },
+  *[Symbol.iterator]() {
+    for (const layer of storeLayers()) yield [layer.base, layer.folders];
+  },
+  *values() {
+    for (const layer of storeLayers()) yield layer.folders;
+  }
+};
+const scopeTables = /* @__PURE__ */ new Set();
+const locatedStores = /* @__PURE__ */ new Map();
+const tableOf = (base) => {
+  return storeReads(base).folders;
+};
+const storeFolderChecks = (base) => ({ ...tableOf(base), missing: /* @__PURE__ */ new Set() });
+function scopedChecks(base) {
+  const scope = currentScope();
+  return scope ? { ...tableOf(base), missing: scope.missing } : null;
+}
+function scopeOnlyChecks(root) {
+  const scope = currentScope();
+  if (!scope) return null;
+  let table = scope.tables.get(root);
+  if (!table) {
+    scope.tables.set(root, table = { folders: /* @__PURE__ */ new Set(), reals: /* @__PURE__ */ new Map(), epoch: { n: 0 } });
+    scopeTables.add(table);
+  }
+  return { ...table, missing: scope.missing };
+}
+function storePathsChanged(targets, base = null) {
+  if (targets === null) {
+    for (const [root, table] of folderTables) {
+      if (base === null || root === base || inside(base, root) || inside(root, base)) {
+        table.epoch.n++;
+        table.folders.clear();
+        table.reals.clear();
+      }
+    }
+    for (const table of scopeTables) {
+      table.epoch.n++;
+      table.folders.clear();
+      table.reals.clear();
+    }
+    for (const [resolved, located] of locatedStores) if (base === null || located === base) locatedStores.delete(resolved);
+    return;
+  }
+  if (!folderTables.size && !scopeTables.size) return;
+  for (const target of targets) {
+    const affected = (folder) => folder === target || target.startsWith(`${folder}${path.sep}`) || folder.startsWith(`${target}${path.sep}`);
+    for (const [root, table] of folderTables) if (affected(root)) table.epoch.n++;
+    for (const table of scopeTables) table.epoch.n++;
+    for (const table of [...folderTables.values(), ...scopeTables]) {
+      for (const folder of table.folders) if (affected(folder)) table.folders.delete(folder);
+      for (const folder of table.reals.keys()) if (affected(folder)) table.reals.delete(folder);
+    }
+  }
+}
+onStoreEntriesDropped((base, relatives) => storePathsChanged(relatives === null ? null : relatives.map((relative) => path.join(base, ...relative.split("/"))), base));
+onStoreFilesChanged((base, relatives) => storePathsChanged(relatives === null ? null : relatives.map((relative) => path.join(base, ...relative.split("/"))), base));
 const folderChecks = () => ({ folders: /* @__PURE__ */ new Set(), missing: /* @__PURE__ */ new Set(), reals: /* @__PURE__ */ new Map() });
 async function resolveArtifactFile(seen, location, { fresh = false } = {}) {
   const target = path.join(seen.base, ...location.split("/"));
   if (!inside(seen.base, target) || target === seen.base) throw fail("invalid_path", "The artifact location resolves outside the store's artifacts folder.");
-  const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
+  const checks = fresh ? null : seen.folderChecks ?? scopedChecks(seen.store.base);
   await assertUnlinked(seen.store.base, target, checks);
   await assertContained(seen.store.contain, target, "the record store", checks);
   return target;
@@ -1356,52 +1488,19 @@ async function resolveStatusFile(seen, relative, { fresh = false } = {}) {
   if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(relative.split("/")[0])) throw fail("invalid_path", "A status file lies outside the store's status folders.");
   const target = path.join(seen.store.base, ...relative.split("/"));
   if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
-  const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
+  const checks = fresh ? null : seen.folderChecks ?? scopedChecks(seen.store.base);
   await assertUnlinked(seen.store.base, target, checks);
   await assertContained(seen.store.contain, target, "the record store", checks);
   return target;
 }
 function statusFileResolver(seen) {
-  const kinds = /* @__PURE__ */ new Map(), reals = /* @__PURE__ */ new Map();
-  const kindOf = (target) => {
-    if (!kinds.has(target)) kinds.set(target, lstat(target).then((info) => info.isSymbolicLink() ? "link" : "present", (error) => {
-      if (["ENOENT", "ENOTDIR"].includes(error.code)) return "missing";
-      throw error;
-    }));
-    return kinds.get(target);
-  };
-  const realOf = (target) => {
-    if (!reals.has(target)) reals.set(target, realpath(target));
-    return reals.get(target);
-  };
-  return async (relative) => {
-    const top = relative.split("/")[0];
-    if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(top)) throw fail("invalid_path", "A status file lies outside the store's status folders.");
-    const folder = path.join(seen.store.base, top);
-    const target = path.join(seen.store.base, ...relative.split("/"));
-    if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
-    let current = seen.store.base;
-    for (const part of path.relative(seen.store.base, target).split(path.sep)) {
-      current = path.join(current, part);
-      const kind = await kindOf(current);
-      if (kind === "missing") break;
-      if (kind === "link") throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    }
-    for (let parent = path.dirname(target); ; parent = path.dirname(parent)) {
-      try {
-        if (!inside(seen.store.contain, await realOf(parent))) throw fail("invalid_path", "The record location resolves outside the record store.");
-        return target;
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        if (path.dirname(parent) === parent) throw fail("invalid_path", "The record location cannot be resolved inside the record store.");
-      }
-    }
-  };
+  const checks = seen.folderChecks ?? scopedChecks(seen.store.base) ?? folderChecks();
+  return (relative) => resolveStatusFile({ ...seen, folderChecks: checks }, relative);
 }
 async function resolveLedgerFile(seen, name) {
   if (!ARTIFACT_LEDGER_FILE.test(name)) throw fail("invalid_path", "An artifact ledger file has a time and a random suffix as its name.");
   const target = path.join(seen.store.base, ARTIFACT_MIGRATIONS, name);
-  await assertUnlinked(seen.store.base, target);
+  await assertUnlinked(seen.store.base, target, null);
   await assertContained(seen.store.contain, target, "the record store", null, { write: true });
   return target;
 }
@@ -1507,6 +1606,7 @@ export {
   listRecordEntries,
   listRecordStoreConflicts,
   listRecordStoreOtherCopies,
+  listResolutionAskings,
   listSliceRecords,
   listStoreArtifacts,
   listWorkItemRecords,
@@ -1542,7 +1642,9 @@ export {
   sliceDocumentFolder,
   statusFileResolver,
   storeFileBound,
+  storeFolderChecks,
   storeFormatOf,
+  storePathsChanged,
   storeWritesRefused,
   takeMigrationReports,
   toolCallContext,

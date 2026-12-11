@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES, ARTIFACT_MIGRATIONS, ARTIFACT_STATUS, ARTIFACTS, IDENTITY_FILE_MAX, identityContent, identityOf, letterCaseKey, locationIdentity, STATUS_RECORD_NAME, uniqueIdentities, portableName, STORE_NAME_BYTES_MAX, STORE_PATH_BYTES_MAX, storePathFits, wellFormedName } from "./artifact-paths.mjs";
 import { markArtifactIndexStale } from "./artifact-index.mjs";
 import { renameWhenFree, withFileLock, writeAtomically } from "./artifact-store.mjs";
+import { configureStoreGit, storePathsWritten, storeSynced } from "./store-reads.mjs";
 import { commitProblem, gitFileName, isLinkMode, LINK_TARGET_BYTES_MAX, linkTargetProblem, TREE_DEPTH_MAX, TREE_DEPTH_TEXT, tooDeepTree, treeEntries, treeProblems } from "./git-objects.mjs";
 import { canonicalJson, hasRecordMerge, nestedDeeperThan, recordMergeFor } from "./record-merge.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -673,7 +674,13 @@ function syncRecordStore(base, options = {}) {
     try {
       return await withFileLock(syncPath(base, "sync"), async () => {
         const before = log ? await Promise.all([readSyncStatus(base), headOf(base)]).catch(() => null) : null;
-        const status = await sync(base, options);
+        const head = before ? before[1] : await headOf(base).catch(() => null);
+        let status;
+        try {
+          status = await sync(base, options);
+        } finally {
+          await reportChangedFiles(base, head);
+        }
         if (before) await logSync(base, before[0], before[1], status).catch(() => {
         });
         await options.whileLocked?.(status);
@@ -709,6 +716,39 @@ function syncRecordStore(base, options = {}) {
   return pending;
 }
 const syncListeners = /* @__PURE__ */ new Set();
+const changeListeners = /* @__PURE__ */ new Set();
+function onStoreFilesChanged(listener) {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+async function reportChangedFiles(base, before) {
+  const after = await headOf(base).catch(() => null);
+  if (after === before) return;
+  const relatives = before !== null && after !== null ? await changedBetween(base, before, after) : null;
+  await storeSynced(base, relatives, { before, after }).catch(() => {
+  });
+  notifyListeners(base, relatives);
+}
+async function changedBetween(base, from, to) {
+  const diff = await git(base, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", from, to]).catch(() => null);
+  return diff?.ok ? diff.stdout.toString("utf8").split("\0").filter(Boolean) : null;
+}
+configureStoreGit({ head: (base) => headOf(base), changes: (base, from, to) => changedBetween(base, from, to) });
+function notifyFilesChanged(base, relatives) {
+  storeSynced(base, relatives).catch(() => {
+  });
+  notifyListeners(base, relatives);
+}
+function notifyListeners(base, relatives) {
+  for (const listener of changeListeners) {
+    try {
+      listener(base, relatives);
+    } catch {
+    }
+  }
+}
 function onRecordStoreSynced(listener) {
   syncListeners.add(listener);
   return () => {
@@ -898,7 +938,12 @@ async function moveUnderSyncLock(source, target, qualifies, renameFolder = renam
   return withFileLock(syncPath(source, "sync"), async () => {
     if (!await qualifies()) return false;
     const token = (await readFile(lock, "utf8").then(parseStoreJson).catch(() => null))?.token;
-    await renameFolder(source, target);
+    try {
+      await renameFolder(source, target);
+    } finally {
+      notifyFilesChanged(source, null);
+      notifyFilesChanged(target, null);
+    }
     const moved = path.join(target, path.relative(source, lock));
     const owner = await readFile(moved, "utf8").then(parseStoreJson).catch(() => null);
     if (token && owner?.token === token) await rm(moved, { force: true });
@@ -963,7 +1008,13 @@ async function adoptClone(base) {
         await copyFile(target, copy);
         saved.push(file);
         if (next) await writeAtomically(target, next);
-        else await rm(target, { force: true });
+        else {
+          try {
+            await rm(target, { force: true });
+          } finally {
+            storePathsWritten([target]);
+          }
+        }
         return;
       }
       if (await lstat(target).catch(() => null)) return;
@@ -1207,6 +1258,7 @@ async function keepUnreceivedFiles(base, previous, branch, files, withheld, over
         if (!["EEXIST", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
       } finally {
         await rm(temporary, { force: true });
+        storePathsWritten([target]);
       }
     }
     restored.push(...unreceived);
@@ -1232,7 +1284,13 @@ async function keepUnreceivedFiles(base, previous, branch, files, withheld, over
           return;
         }
         if (next) await writeAtomically(target, bytes);
-        else await rm(target, { force: true });
+        else {
+          try {
+            await rm(target, { force: true });
+          } finally {
+            storePathsWritten([target]);
+          }
+        }
         (next ? restored : unapplied).push(file);
       };
       if (isGuardedFile(file)) await replace();
@@ -3374,6 +3432,7 @@ export {
   moveUnderSyncLock,
   noLocalRepository,
   onRecordStoreSynced,
+  onStoreFilesChanged,
   oversizedStoreEntry,
   prepareStoreFiles,
   pruneArtifactFolders,

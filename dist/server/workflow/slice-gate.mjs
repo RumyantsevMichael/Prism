@@ -6,6 +6,7 @@ import path from "node:path";
 import { checkReviewGate } from "../review/review-ledger.mjs";
 import { RECORD_DIRECTORY } from "./record-store.mjs";
 import { acceptedDesign, checkFrozenTests, latestVerification, SliceDesignError, unfinishedFrozenTestsOfOthers } from "./slice-design.mjs";
+import { componentOf } from "./components.mjs";
 import { readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { execGitAsync } from "../git.mjs";
 async function git(root, args, env, timeout = 0) {
@@ -88,9 +89,10 @@ function startDeclaration(declaration) {
 const insideFolder = (file, folder) => file === folder || file.startsWith(`${folder}/`);
 function crossesComponent(recorded, component, currentFolder, file) {
   if (recorded.sharedPaths.some((shared) => insideFolder(file, shared))) return false;
-  if (component === recorded.root || currentFolder === "") return recorded.components.some((item) => item.component !== component && insideFolder(file, item.folder));
-  const folder = recorded.components.find((item) => item.component === component)?.folder ?? currentFolder;
-  return !insideFolder(file, folder);
+  const isRoot = component === recorded.root || currentFolder === "";
+  const declared = isRoot || recorded.components.some((item) => item.component === component) ? recorded.components : [...recorded.components, { component, folder: currentFolder }];
+  const owner = componentOf({ declared, root: { component: recorded.root, folder: "" } }, file);
+  return isRoot ? owner.component !== recorded.root : owner.component !== component;
 }
 async function sameVerifiedContent(projectRoot, config, verifiedTree, ignored) {
   const current = await contentTree(projectRoot, config);

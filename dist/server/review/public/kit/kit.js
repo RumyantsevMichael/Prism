@@ -72,6 +72,7 @@ import { PrismInlineNote } from "./elements/prism-inline-note.js";
 import { PrismFacts } from "./elements/prism-facts.js";
 import { PrismNoteMarker } from "./elements/prism-note-marker.js";
 import { PrismNoteNav } from "./elements/prism-note-nav.js";
+import { PrismDocToolbar } from "./elements/prism-doc-toolbar.js";
 import { PrismNote } from "./elements/prism-note.js";
 import { PrismMention } from "./elements/prism-mention.js";
 import { PrismMentionKind } from "./elements/prism-mention-kind.js";
@@ -147,6 +148,7 @@ const KIT_ELEMENTS = [
   PrismFacts,
   PrismNoteMarker,
   PrismNoteNav,
+  PrismDocToolbar,
   PrismNote,
   PrismMention,
   PrismMentionKind,

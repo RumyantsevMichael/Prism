@@ -7,7 +7,7 @@ import { emptyHooksFolder, gitMessage, IDENTITY_MISSING, validRefName } from "./
 import { CONFIG_FILES, plannedSave } from "./settings-writes.mjs";
 const BRANCHES = "refs/heads/";
 const MOVED_RETRIES = 2;
-const MOVED = /fetch first|non-fast-forward|cannot lock ref/;
+const MOVED = /fetch first|non-fast-forward|cannot lock ref|incorrect old value/;
 const NEW_BRANCH_MAX = 99;
 const revisionOf = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const outcome = (name, kind, fields = {}) => ({ name, outcome: kind, commit: null, branch: null, link: null, reason: null, current: null, ...fields });

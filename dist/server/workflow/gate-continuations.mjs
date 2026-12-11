@@ -139,6 +139,12 @@ async function restoreContinuation(projectRoot, key, claimed, previous) {
   });
 }
 const partyIsHere = (party, here) => here.machineId !== null && party.machine.id === here.machineId || here.account !== null && party.account === here.account;
+function waitsOnPerson(continuation, own) {
+  if (!continuation) return false;
+  if (continuation.teammate && !own) return false;
+  if (continuation.state === "failed") return true;
+  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+}
 function continuationView(record, here, now = Date.now()) {
   if (!record) return null;
   const { machineId } = here;
@@ -159,5 +165,6 @@ export {
   restoreContinuation,
   serializeContinuation,
   thisMachine,
-  thisParty
+  thisParty,
+  waitsOnPerson
 };

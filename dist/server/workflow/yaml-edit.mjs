@@ -43,6 +43,18 @@ function render(value, safe) {
     }
     return { inline: scalar(value, false, safe), lines: [] };
   }
+  if (Array.isArray(value) && value.some((item) => typeof item !== "string")) {
+    const lines2 = [];
+    for (const item of value) {
+      const nested = render(item, safe);
+      if (nested.inline !== null) {
+        lines2.push(`- ${nested.inline}`);
+        continue;
+      }
+      nested.lines.forEach((line, index) => lines2.push(index === 0 ? `- ${line}` : line === "" ? "" : `${" ".repeat(UNIT)}${line}`));
+    }
+    return { inline: null, lines: lines2 };
+  }
   if (Array.isArray(value)) return { inline: `[${value.map((item) => scalar(item, true, safe)).join(", ")}]`, lines: [] };
   const entries = Object.entries(value);
   if (!entries.length) return { inline: "{}", lines: [] };

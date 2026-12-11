@@ -66,11 +66,13 @@ function inlineMarkdown(value, options) {
   const codes = [];
   return value.replace(/`([^`]+)`/g, (_, code) => `\0${codes.push(code) - 1}\0`).replace(/(!?)\[([^\]]+)\]\(([^)\s]+)\)/g, (_, image, label, href) => image ? label : link(label, href, options)).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>").replace(/\u0000(\d+)\u0000/g, (_, index) => `<code>${codes[Number(index)]}</code>`);
 }
+const FIELD_LINE = /^\s*[A-Z][A-Za-z0-9-]*(?: [A-Za-z0-9-]+){0,3}:(?:\s|$)/;
 function inlineLines(lines, options) {
   const HARD_BREAK = /(?: {2,}|\\)$/;
+  const fields = lines.length > 1 && lines.every((line) => FIELD_LINE.test(line));
   const marked = lines.map((line, index) => {
     const text = line.trim();
-    return index < lines.length - 1 && HARD_BREAK.test(line) ? `${text.replace(/\\$/, "")}` : text;
+    return index < lines.length - 1 && (fields || HARD_BREAK.test(line)) ? `${text.replace(/\\$/, "")}` : text;
   });
   return inlineMarkdown(marked.join("\n"), options).replace(/\u0001\n/g, "<br>\n");
 }

@@ -1,9 +1,10 @@
 // Generated from src/server/workflow/gate-wait.mts by scripts/native-build/compile.mjs.
 import { randomBytes } from "node:crypto";
 import { forgetAskedGates } from "./approval-deliveries.mjs";
-import { readCoordinationState } from "./state.mjs";
+import { readCoordinationState, TAKEN_REASON } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
 import { holdGates, readGateAsker } from "./gate-askers.mjs";
+import { resolutionsOf, resolvedByLine, withdrawnInReviewApp } from "./gate-resolutions.mjs";
 import { DELIVERY_HOLD, HOW, holdDeliveries, sessionAskerKey } from "./note-deliveries.mjs";
 const notesAsker = (projectRoot, session) => readGateAsker(projectRoot, sessionAskerKey(session)).then((asker) => asker.known, () => false);
 const DEFAULT_WAIT_MINUTES = 720;
@@ -34,8 +35,10 @@ function answerText(gate) {
   const { choice, note } = gate.answer;
   const label = choice === null ? "a free answer" : gate.options?.find((option) => option.id === choice)?.label ?? choice;
   const recorded = gate.kind === "approval" ? choice === "approve" ? ` Prism recorded ${gate.status} for ${gate.artifact ?? "the artifact"} and rewrote its status lines in the store.` : ` The recorded status of ${gate.artifact ?? "the artifact"} stays as it was.` : "";
-  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}`;
+  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}${resolvedBy(gate)}`;
 }
+const resolvedBy = (gate) => gate?.resolution?.words ? `
+${resolvedByLine(gate.resolution)}` : "";
 function gateSource({ projectRoot, initiative, artifact, scope }) {
   if (typeof artifact === "string" && artifact) {
     let since = false;
@@ -61,15 +64,15 @@ function gateSource({ projectRoot, initiative, artifact, scope }) {
 }
 const WITHDRAWN_REASON = "The person withdrew this question without an answer.";
 function withdrawnText(value) {
-  return value.withdrawn.map((item) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.`).join("\n");
+  return value.withdrawn.map((item) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.${resolvedBy(item)}`).join("\n");
 }
 function withdrawnOf(initiative, gateIds, state, history) {
   if (Array.isArray(state?.withdrawn)) return state.withdrawn.filter((item) => gateIds.includes(item.id));
   const closed = Array.isArray(state?.closed) ? state.closed : [];
   const entries = Array.isArray(history) && history.length ? history : Array.isArray(state?.history) ? state.history : [];
   return gateIds.flatMap((id) => {
-    const gate = closed.findLast((item) => isRecord(item) && item.id === id && item.reason === WITHDRAWN_REASON && !item.answer);
-    if (!gate) return [];
+    const gate = closed.findLast((item) => isRecord(item) && item.id === id);
+    if (!gate || !withdrawnInReviewApp(initiative, gate, entries)) return [];
     const entry = entries.findLast((item) => isRecord(item) && item.action === "gate.withdraw" && item.target === `gate:${initiative}/${id}`);
     return [{ id, at: typeof gate.closedAt === "string" ? gate.closedAt : entry?.at ?? null, by: { name: typeof entry?.by?.name === "string" ? entry.by.name : null } }];
   });
@@ -89,7 +92,7 @@ async function peekWithdrawn({ projectRoot, initiative, artifact, scope, gateIds
     const pending = new Set((state.pending ?? []).filter(isRecord).map((gate) => gate.id));
     const answered = (state.pending ?? []).some((gate) => isRecord(gate) && ids.includes(gate.id) && gate.answer);
     const withdrawn = answered ? [] : withdrawnOf(initiative, ids.filter((id) => !pending.has(id)), state, []);
-    return withdrawn.length ? { status: "withdrawn", gateIds: ids, withdrawn } : null;
+    return withdrawn.length ? withResolutions({ projectRoot, initiative, artifact }, { status: "withdrawn", gateIds: ids, withdrawn }) : null;
   } catch {
     return null;
   }
@@ -100,9 +103,14 @@ function notedText(value, deliveredText) {
 function changedText(value) {
   return [personChangesText(value.changes), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n");
 }
+function takenGate(state, id) {
+  const closed = Array.isArray(state?.closed) ? state.closed : [];
+  const gate = closed.findLast((item) => isRecord(item) && item.id === id);
+  return gate?.reason === TAKEN_REASON && isRecord(gate.answer) ? gate : null;
+}
 function outcome(initiative, gateIds, state, history, shown, held, known, first, watchChanges) {
   const pending = state?.pending ?? [];
-  const present = gateIds.map((id) => pending.find((item) => isRecord(item) && item.id === id)).filter(Boolean);
+  const present = gateIds.map((id) => pending.find((item) => isRecord(item) && item.id === id) ?? takenGate(state, id)).filter(Boolean);
   const answered = present.filter((gate) => gate.answer);
   const withdrawn = answered.length ? [] : withdrawnOf(initiative, gateIds.filter((id) => !present.some((gate) => gate.id === id)), state, history);
   if (withdrawn.length) return { result: { status: "withdrawn", withdrawn } };
@@ -121,7 +129,40 @@ async function waitForUserGates(input) {
     await forgetAskedGates(input.projectRoot, result.answered.map((gate) => gate.id), input.deliveredDirectory ? { directory: input.deliveredDirectory } : {}).catch(() => {
     });
   }
-  return result;
+  return withResolutions(input, result);
+}
+async function withResolutions(input, result) {
+  if (result.status !== "answered" && result.status !== "withdrawn") return result;
+  if (typeof input.artifact === "string" && input.artifact) return withApprovalResolutions(input, result);
+  try {
+    const read = await readCoordinationState({ projectRoot: input.projectRoot, initiative: input.initiative });
+    const state = read.state ?? {};
+    if (result.status === "answered") {
+      const resolutions2 = await resolutionsOf(input.projectRoot, input.initiative, result.answered, state);
+      return { ...result, answered: result.answered.map((gate) => resolutions2[gate.id] ? { ...gate, resolution: resolutions2[gate.id] } : gate) };
+    }
+    const closed = (Array.isArray(state.closed) ? state.closed : []).filter((gate) => isRecord(gate) && result.withdrawn.some((item) => item.id === gate.id));
+    const resolutions = await resolutionsOf(input.projectRoot, input.initiative, closed, state);
+    const withdrawn = result.withdrawn.filter((item) => !resolutions[item.id] || resolutions[item.id].resolver === "review-app").map((item) => resolutions[item.id] ? { ...item, resolution: resolutions[item.id] } : item);
+    if (!withdrawn.length) {
+      const { withdrawn: _, ...rest } = result;
+      return { ...rest, status: "resolved" };
+    }
+    return { ...result, withdrawn };
+  } catch {
+    return result;
+  }
+}
+async function withApprovalResolutions(input, result) {
+  try {
+    const { artifactApprovalResolutions } = await import("./store-artifacts.mjs");
+    const listed = result.status === "answered" ? result.answered : result.withdrawn;
+    const resolutions = await artifactApprovalResolutions(input.projectRoot, input.artifact, input.scope, listed.map((gate) => gate.id));
+    const carried = listed.map((gate) => resolutions[gate.id] ? { ...gate, resolution: resolutions[gate.id] } : gate);
+    return result.status === "answered" ? { ...result, answered: carried } : { ...result, withdrawn: carried };
+  } catch {
+    return result;
+  }
 }
 async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 6e4, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true, deliveries = null }) {
   if (!Array.isArray(gateIds) || !gateIds.length || gateIds.length > MAX_WAIT_GATES || gateIds.some((id) => typeof id !== "string" || !id)) {

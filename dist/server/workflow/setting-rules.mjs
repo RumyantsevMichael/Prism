@@ -1,10 +1,12 @@
 // Generated from src/server/workflow/setting-rules.mts by scripts/native-build/compile.mjs.
 import path from "node:path";
-import { COMPONENT_NAME, ComponentError, readComponents } from "./components.mjs";
+import { COMPONENT_NAME, ComponentError, componentOf, findComponent, readComponents } from "./components.mjs";
 import { credentialsIn } from "./remote-url.mjs";
 import { portableRepositoryName } from "./repository-names.mjs";
 import { listFromText, TRACKER_KINDS } from "./workflow-config.mjs";
 import { schemaViolation } from "./yaml-config.mjs";
+const RUNTIME_FIELDS = ["component", "dependsOn", "file", "evidence"];
+const EVIDENCE_MAX = 200;
 class SettingError extends Error {
   constructor(key, rule, message) {
     super(message);
@@ -64,6 +66,7 @@ function checkTracker(addressDefinition, kind, address) {
 }
 function checkSetting(definition, value) {
   if (definition.kind === "components") return checkComponents(definition, value);
+  if (definition.kind === "runtimeDependencies") return checkRuntimeShape(definition, value);
   if (definition.kind === "sharedPaths") {
     if (value === null) return null;
     if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) throw refuse(definition, "type", "must be a list of paths or null");
@@ -96,20 +99,57 @@ function checkSetting(definition, value) {
 }
 function checkComponents(definition, value) {
   if (value === null) return null;
-  const shape = (item) => item !== null && typeof item === "object" && !Array.isArray(item) && typeof item.name === "string" && typeof item.folder === "string" && (item.testCommand === void 0 || isText(item.testCommand)) && (item.dependsOn === void 0 || item.dependsOn === null || Array.isArray(item.dependsOn) && item.dependsOn.every((entry) => typeof entry === "string")) && Object.keys(item).every((key) => ["name", "folder", "testCommand", "dependsOn"].includes(key));
-  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { name, folder, testCommand, dependsOn } or null");
+  const shape = (item) => item !== null && typeof item === "object" && !Array.isArray(item) && typeof item.name === "string" && typeof item.folder === "string" && (item.testCommand === void 0 || isText(item.testCommand)) && Object.keys(item).every((key) => ["name", "folder", "testCommand", "dependsOn"].includes(key));
+  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { name, folder, testCommand } or null");
   const mapping = {};
   for (const item of value) {
-    for (const text of [item.name, item.folder, item.testCommand ?? "", ...item.dependsOn ?? []]) oneLine(definition, text, "must hold names, folders, and commands of one line without control characters");
+    for (const text of [item.name, item.folder, item.testCommand ?? ""]) oneLine(definition, text, "must hold names, folders, and commands of one line without control characters");
     if (!COMPONENT_NAME.test(item.name) || !portableRepositoryName(item.name)) throw refuse(definition, "repository_name", `name each component with ${NAME_RULE}, not ${JSON.stringify(item.name)}`);
     if (Object.hasOwn(mapping, item.name)) throw refuse(definition, "component_invalid", `declare the component ${item.name} only once`);
     relativePath(definition, item.folder);
     const fields = { folder: item.folder };
     if (typeof item.testCommand === "string" && item.testCommand.trim() !== "") fields.testCommand = item.testCommand;
-    if (item.dependsOn?.length) fields.dependsOn = [...item.dependsOn];
     mapping[item.name] = fields;
   }
   return mapping;
+}
+function checkRuntimeShape(definition, value) {
+  if (value === null) return null;
+  const shape = (item) => item !== null && typeof item === "object" && !Array.isArray(item) && RUNTIME_FIELDS.every((key) => typeof item[key] === "string") && Object.keys(item).every((key) => RUNTIME_FIELDS.includes(key));
+  if (!Array.isArray(value) || !value.every(shape)) throw refuse(definition, "type", "must be a list of { component, dependsOn, file, evidence } or null");
+  const items = [];
+  for (const item of value) {
+    const entry = JSON.stringify(item);
+    const invalid = (reason) => refuse(definition, "runtime_dependency", `holds ${entry}, ${reason}`);
+    for (const key of ["component", "dependsOn", "file"]) if (item[key].trim() === "" || CONTROL.test(item[key])) throw invalid(`whose ${key} must be one line that is not empty`);
+    const file = item.file.trim().replaceAll("\\", "/");
+    const normalized = path.posix.normalize(file);
+    if (path.posix.isAbsolute(normalized) || /^[A-Za-z]:/.test(file) || normalized === ".." || normalized.startsWith("../") || normalized === ".") throw invalid("whose file must be a path relative to the project root that stays inside it");
+    if (item.evidence.trim() === "" || item.evidence.length > EVIDENCE_MAX || CONTROL.test(item.evidence)) throw invalid(`whose evidence must be one line of 1 to ${EVIDENCE_MAX} characters`);
+    items.push({ component: item.component, dependsOn: item.dependsOn, file: item.file, evidence: item.evidence });
+  }
+  return items.length ? items : null;
+}
+function checkRuntimeDependencies(data, definition) {
+  const entries = data.runtimeDependencies;
+  if (!Array.isArray(entries) || !entries.length) return;
+  let declaration;
+  try {
+    declaration = readComponents({ format: "yaml", yaml: { data } });
+  } catch (error) {
+    if (!(error instanceof ComponentError)) throw error;
+    throw new SettingError(definition.key, error.code, `${error.message} (${error.code})`);
+  }
+  for (const item of entries) {
+    const invalid = (reason) => refuse(definition, "runtime_dependency", `holds ${JSON.stringify(item)}, ${reason}`);
+    const component = findComponent(declaration, item.component);
+    const dependsOn = findComponent(declaration, item.dependsOn);
+    if (component === null) throw invalid(`whose component ${JSON.stringify(item.component)} names no component of the repository ${declaration.repository}`);
+    if (dependsOn === null) throw invalid(`whose dependsOn ${JSON.stringify(item.dependsOn)} names no component of the repository ${declaration.repository}`);
+    if (component.identity === dependsOn.identity) throw invalid("whose component and dependsOn name the same component");
+    const file = path.posix.normalize(item.file.trim().replaceAll("\\", "/"));
+    if (componentOf(declaration, file).identity !== component.identity) throw invalid(`whose file ${JSON.stringify(item.file)} does not belong to the component ${component.identity}`);
+  }
 }
 function checkConfiguration(data, changed) {
   const found = schemaViolation(data);
@@ -118,6 +158,8 @@ function checkConfiguration(data, changed) {
     const definition = changed.find((item) => dotted === item.key || dotted.startsWith(`${item.key}.`) || item.key.startsWith(`${dotted}.`)) ?? changed.at(-1);
     throw new SettingError(definition.key, found.rule, `${definition.label} (${definition.key}) would break the configuration schema: ${found.message.replace(/\s*\(\w+\)\.$/, "")} (${found.rule}).`);
   }
+  const runtime = changed.find((item) => item.kind === "runtimeDependencies");
+  if (runtime) checkRuntimeDependencies(data, runtime);
   const declaring = changed.find((item) => ["components", "sharedPaths", "repository"].includes(item.key));
   if (!declaring) return;
   try {

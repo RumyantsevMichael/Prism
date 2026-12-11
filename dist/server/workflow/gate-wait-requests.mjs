@@ -23,14 +23,15 @@ async function removeExpired(directory, now) {
     if (info && now - info.mtimeMs > WAIT_REQUEST_TTL_MS) await rm(file, { force: true });
   }
 }
-async function recordWaitRequest({ sessionId, agent = MAIN_AGENT, projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes, knownEntries, coordinates = false, waitId, directory = gateWaitDirectory(), now = Date.now() }) {
+async function recordWaitRequest({ sessionId, agent = MAIN_AGENT, projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes, knownEntries, coordinates = false, waitId, taker = null, directory = gateWaitDirectory(), now = Date.now() }) {
   await mkdir(directory, { recursive: true });
   await removeExpired(directory, now);
   const file = requestFile(directory, sessionId, agent);
   const replaced = await readFile(file, "utf8").then((text) => parseStoreJson(text), () => null).catch(() => null);
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   const source = artifact ? { artifact, ...scope === void 0 ? {} : { scope } } : { initiative, ...Array.isArray(knownEntries) ? { knownEntries } : {}, coordinates: coordinates === true, ...typeof waitId === "string" ? { waitId } : {} };
-  await writeFile(temporary, `${JSON.stringify({ sessionId, agent, projectRoot, ...source, gateIds, maxWaitMinutes, requestedAt: new Date(now).toISOString() })}
+  const asker = taker ? { taker: { harness: taker.harness, cloud: taker.cloud ? { kind: taker.cloud.kind, id: taker.cloud.id } : null, launched: taker.launched === true, launch: typeof taker.launch === "string" ? taker.launch : null } } : {};
+  await writeFile(temporary, `${JSON.stringify({ sessionId, agent, projectRoot, ...source, gateIds, maxWaitMinutes, ...asker, requestedAt: new Date(now).toISOString() })}
 `);
   await rename(temporary, file);
   return { replaced: typeof replaced?.waitId === "string" && typeof replaced.initiative === "string" && typeof replaced.projectRoot === "string" ? { waitId: replaced.waitId, initiative: replaced.initiative, projectRoot: replaced.projectRoot } : null };

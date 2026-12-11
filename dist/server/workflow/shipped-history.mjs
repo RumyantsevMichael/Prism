@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { storeFileOf } from "./store-reads.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
 import { artifactPathTest, inArtifactStore, readArtifactText, readRecord, listClaimRecords, storeWritesRefused, withRecordLock, writeArtifactText, writeRecord } from "./record-store.mjs";
 import { isLive, parseClaim } from "./slice-claims.mjs";
@@ -31,9 +32,9 @@ const entryShippedDecision = (entry) => entry?.decision?.kind === "shipped" && t
 async function roadmapEntry(projectRoot, initiative) {
   let entries;
   try {
-    const { bytes } = await readRecord(projectRoot, { kind: "roadmap" });
+    const { bytes, target } = await readRecord(projectRoot, { kind: "roadmap" });
     if (!bytes) return { entry: void 0 };
-    entries = roadmapEntries(bytes.toString("utf8"));
+    entries = await roadmapEntries(target, bytes);
   } catch (error) {
     return { problem: error instanceof SyntaxError ? "it is not valid JSON" : error.message, error };
   }
@@ -41,14 +42,23 @@ async function roadmapEntry(projectRoot, initiative) {
   return { entry: entry === void 0 ? void 0 : structuredClone(entry) };
 }
 let parsedRoadmap = null;
-function roadmapEntries(text) {
+async function roadmapEntries(target, bytes) {
+  const kept = storeFileOf(target);
+  if (kept) {
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    return kept.layer.derived(`roadmap-entries\0${kept.relative}\0${hash}`, () => entriesOf(bytes.toString("utf8")));
+  }
+  const text = bytes.toString("utf8");
   if (parsedRoadmap?.text === text) return parsedRoadmap.entries;
+  parsedRoadmap = { text, entries: entriesOf(text) };
+  return parsedRoadmap.entries;
+}
+function entriesOf(text) {
   const record = parseStoreJson(text);
   const entries = /* @__PURE__ */ new Map();
   for (const entry of Array.isArray(record?.initiatives) ? record.initiatives : []) {
     if (typeof entry?.id === "string" && !entries.has(entry.id)) entries.set(entry.id, entry);
   }
-  parsedRoadmap = { text, entries };
   return entries;
 }
 async function shippedDecision(projectRoot, initiative) {

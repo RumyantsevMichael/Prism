@@ -6,7 +6,7 @@ import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { ARTIFACT_MIGRATIONS, ARTIFACT_NAME_FORM, artifactAddress, artifactLocation, locationExcess, malformedArtifactName, repositoryScope, WORKSPACE_SCOPE } from "./artifact-paths.mjs";
 import { hasStatus, writtenStatus } from "./artifact-status.mjs";
-import { folderChecks, resolveArtifactFile, resolveLedgerFile, STORE_FILE_BOUNDS, withArtifactStoreLock } from "./record-store.mjs";
+import { resolveArtifactFile, resolveLedgerFile, STORE_FILE_BOUNDS, storeFolderChecks, withArtifactStoreLock } from "./record-store.mjs";
 import { scheduleRecordSync } from "./record-store-sync.mjs";
 import { roadmapViewOf } from "./roadmap.mjs";
 import { generatedNotice } from "./projection.mjs";
@@ -620,7 +620,7 @@ async function finishMove(seen, listing, decided, report, { proceed = () => true
   let retry = false;
   const roadmapLocation = artifactLocation(WORKSPACE_SCOPE, { kind: "roadmap", rest: null });
   const stay = (move, reason) => stayed.push({ path: move.from, reason: move.to === roadmapLocation ? "view_differs" : reason, location: move.to });
-  const reading = { ...seen, folderChecks: folderChecks() };
+  const reading = { ...seen, folderChecks: storeFolderChecks(seen.store.base) };
   for (const move of decided.moved) {
     if (!ledgered?.has(`${move.from}\0${move.to}`)) {
       retry = true;

@@ -16,7 +16,7 @@ class ConversionError extends Error {
     this.data = data;
   }
 }
-const KEY_ORDER = ["repository", "store", "storeSync", "paths", "stack", "repositoryIntelligence", "verification", "components", "sharedPaths", "interaction", "project", "notes"];
+const KEY_ORDER = ["repository", "store", "storeSync", "paths", "stack", "repositoryIntelligence", "verification", "components", "sharedPaths", "runtimeDependencies", "interaction", "project", "notes"];
 const CONFLICT_SUFFIX = " (this repository's value before conversion)";
 const ENTRY = /^\s*-\s+([^:]+):\s*(.*?)\s*$/;
 const label = (value) => value.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
@@ -106,7 +106,7 @@ function planConversion({ config, markdown, definitions, settings, record, hasSt
   const pathsSection = resolve(headings, "Paths", true);
   for (const definition of definitions) {
     const answer = answers.get(definition.key);
-    if (definition.kind === "components" || definition.kind === "sharedPaths") continue;
+    if (definition.kind === "components" || definition.kind === "sharedPaths" || definition.kind === "runtimeDependencies") continue;
     if (definition.kind === "text") {
       const indexes = sectionLines(resolve(headings, definition.section));
       if (answer?.source === "file" && typeof answer.value === "string") keep(definition, answer.value, indexes);
@@ -143,11 +143,7 @@ function planConversion({ config, markdown, definitions, settings, record, hasSt
   } else {
     const declared = components?.value ?? [];
     if (declared.length) {
-      data.components = Object.fromEntries(declared.map(({ name, folder, testCommand, dependsOn }) => [name, {
-        folder,
-        ...testCommand === null ? {} : { testCommand },
-        ...dependsOn.length ? { dependsOn: [...dependsOn] } : {}
-      }]));
+      data.components = Object.fromEntries(declared.map(({ name, folder, testCommand }) => [name, { folder, ...testCommand === null ? {} : { testCommand } }]));
       repository.push("components");
     }
     const paths = shared?.value ?? [];

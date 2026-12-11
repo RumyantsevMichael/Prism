@@ -1,14 +1,69 @@
 // Generated from src/server/review/public/views/component-editor.ts by scripts/native-build/compile.mjs.
 const NAME_HINT = (repository, name) => `Short and unique in this repository. Agents name it in plans, as ${repository}/${name}.`;
-const USES_HINT = "Components whose code this one calls, in this repository or another of the workspace, such as web/ui. Agents check them when this one changes.";
+const DEPENDENCIES_HINT = "Prism works these out from manifests, code references, and recorded runtime calls each time it picks the tests to run.";
+const NO_DEPENDENCIES = "Prism found no dependencies.";
+const NEW_DEPENDENCIES = "Prism works out its dependencies once it is saved.";
+const KINDS = { manifest: "Manifest", code: "Code", runtime: "Runtime" };
+function note(text, className = "component-editor-note") {
+  const line = document.createElement("p");
+  line.className = className;
+  line.textContent = text;
+  return line;
+}
+function dependenciesOf(name, read) {
+  const section = document.createElement("div");
+  section.className = "component-editor-dependencies";
+  const list = document.createElement("prism-facts");
+  list.setAttribute("layout", "list");
+  list.setAttribute("label", "Depends on");
+  if (name === null || !read) {
+    section.append(list, note(NEW_DEPENDENCIES));
+    return section;
+  }
+  const status = note("Prism is reading its dependencies.");
+  section.append(note(DEPENDENCIES_HINT, "component-editor-hint"), status);
+  void read().then((answer) => {
+    if (!answer.ok) {
+      status.textContent = `Prism could not read its dependencies: ${answer.message}`;
+      return;
+    }
+    const named = (identity) => identity.slice(identity.indexOf("/") + 1) === name;
+    const entry = answer.components.find((item) => named(item.component));
+    if (!entry) {
+      status.textContent = NEW_DEPENDENCIES;
+      return;
+    }
+    for (const dependency of entry.dependencies) {
+      const item = document.createElement("div");
+      const term = document.createElement("dt");
+      term.textContent = dependency.dependsOn;
+      item.append(term);
+      for (const evidence of dependency.evidence) {
+        const line = document.createElement("dd");
+        line.textContent = `${KINDS[evidence.kind] ?? evidence.kind}: ${evidence.file} \u2014 ${evidence.detail}`;
+        item.append(line);
+      }
+      if (dependency.omitted > 0) {
+        const more = document.createElement("dd");
+        more.textContent = `And ${dependency.omitted} more.`;
+        item.append(more);
+      }
+      list.append(item);
+    }
+    const unread = answer.unreadCode.find((item) => named(item.component));
+    const lines = [...entry.dependencies.length ? [] : [note(NO_DEPENDENCIES)], ...unread ? [note(`Code references not read: ${unread.reason}`)] : []];
+    status.replaceWith(list, ...lines);
+  }, () => {
+    status.textContent = "Prism could not read its dependencies. Open the dialog again in a moment.";
+  });
+  return section;
+}
 function refusedField(refusal) {
   if (refusal.rule === "component_overlap" || refusal.rule.startsWith("path_")) return "folder";
-  if (refusal.rule === "component_dependency_unknown" || refusal.rule === "component_cycle") return "uses";
   if (refusal.rule === "component_invalid" && /folder/i.test(refusal.message)) return "folder";
-  if (refusal.rule === "component_invalid" && /depend/i.test(refusal.message)) return "uses";
   return "name";
 }
-function editComponent({ repository, components, index, check, done, closed }) {
+function editComponent({ repository, components, index, check, done, closed, dependencies }) {
   const current = index === null ? null : components[index] ?? null;
   const dialog = document.createElement("prism-dialog");
   dialog.className = "component-editor";
@@ -21,11 +76,7 @@ function editComponent({ repository, components, index, check, done, closed }) {
   name.setAttribute("hint", NAME_HINT(repository, current?.name || "<name>"));
   const folder = document.createElement("prism-field");
   folder.setAttribute("label", "Folder");
-  const uses = document.createElement("prism-chip-list");
-  uses.setAttribute("label", "Uses");
-  uses.setAttribute("placeholder", "Add a component\u2026");
-  uses.setAttribute("hint", USES_HINT);
-  form.append(name, folder, uses);
+  form.append(name, folder, dependenciesOf(current?.name ?? null, dependencies));
   const start = document.createElement("span");
   start.slot = "footer-note";
   start.className = "component-editor-start";
@@ -44,13 +95,13 @@ function editComponent({ repository, components, index, check, done, closed }) {
   confirm.setAttribute("variant", "primary");
   confirm.textContent = "Done";
   dialog.append(form, start, cancel, confirm);
-  const fields = { name, folder, uses };
+  const fields = { name, folder };
   let refused = null;
   let checks = 0;
   let busy = false;
   let finished = false;
   function edited() {
-    const value = { name: String(name.value ?? "").trim(), folder: String(folder.value ?? "").trim(), dependsOn: uses.values };
+    const value = { name: String(name.value ?? "").trim(), folder: String(folder.value ?? "").trim() };
     if (current?.testCommand) value.testCommand = current.testCommand;
     return index === null ? [...components, value] : components.map((component, position) => position === index ? value : component);
   }
@@ -110,7 +161,6 @@ function editComponent({ repository, components, index, check, done, closed }) {
   document.body.append(dialog);
   name.value = current?.name ?? "";
   folder.value = current?.folder ?? "";
-  uses.values = current?.dependsOn ?? [];
   dialog.show();
   return dialog;
 }

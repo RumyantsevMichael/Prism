@@ -18,6 +18,7 @@ import { codeRefOf, parseCodeRef, resolveLinks } from "./artifact-links.mjs";
 import { checkoutsOnMachine, knownComponents, registeredRepositories } from "./workspaces.mjs";
 import { readProjectSettingsView } from "./project-settings-view.mjs";
 import { readWorkspaceSettings } from "./workspace-settings.mjs";
+import { componentDependencies } from "./component-dependencies-route.mjs";
 import { withoutCredentials } from "../workflow/remote-url.mjs";
 import { readRoadmap, readWorkspaceName } from "../workflow/roadmap.mjs";
 import { readReviewRunTotals } from "../session/run-totals.mjs";
@@ -43,10 +44,12 @@ import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } f
 import { createWriteSessions, createWriteTabOpener, withWriteGrant } from "./write-sessions.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { createViewerHub, openEventStream, writeEvent } from "./viewer-hub.mjs";
+import { canonicalJson, sharedRequests } from "./shared-requests.mjs";
 import { createCachedValue } from "./cached-value.mjs";
 import { validUntil } from "../workflow/view-validity.mjs";
 import { keepComputerRecord } from "../workflow/computers.mjs";
-import { onRecordStoreSynced } from "../workflow/record-store-sync.mjs";
+import { onRecordStoreSynced, onStoreFilesChanged } from "../workflow/record-store-sync.mjs";
+import { storeReads } from "../workflow/store-reads.mjs";
 import { execGit } from "../git.mjs";
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const QUIET_DAYS = 30;
@@ -953,6 +956,24 @@ function createProjectReview({
     return activeTab ? `${baseUrl}/review?artifact=${encodeURIComponent(activeTab)}` : `${baseUrl}/`;
   }
   const writableRequest = (request) => canWrite(request.headers["x-prism-write"]);
+  const inFlight = sharedRequests();
+  const reviewId = randomBytes(16).toString("hex");
+  let readsGeneration = 0;
+  const inFlightLocal = sharedRequests();
+  const inFlightReads = sharedRequests(async (key, compute) => {
+    const shared = `${reviewId}\0${readsGeneration}\0${projectRoot}\0${key}`;
+    const store = await recordStoreOf(projectRoot).catch(() => null);
+    return store?.external ? storeReads(store.base).shared(shared, compute) : inFlightLocal.run(shared, compute);
+  });
+  function readsChanged() {
+    readsGeneration += 1;
+    inFlightLocal.forget();
+  }
+  function forgetViews() {
+    forgetWorkspace();
+    readsChanged();
+  }
+  const stopSyncChanges = onStoreFilesChanged(readsChanged);
   async function archiveRoute(request, response, archiving) {
     if (!fromPage(request)) {
       sendJson(response, 403, { code: "origin_refused", message: "A change must come from the review page as JSON." });
@@ -980,7 +1001,7 @@ function createProjectReview({
     try {
       const env = process.env;
       const result = ended ? await archiveEndedLaunches({ projectRoot, env }) : archiving ? await archiveLaunch({ projectRoot, id: body.launch, env }) : await unarchiveLaunch({ projectRoot, id: body.launch, env });
-      forgetWorkspace();
+      forgetViews();
       sendJson(response, 200, result);
     } catch (error) {
       if (error?.code === "unknown_launch") sendJson(response, 404, { code: error.code, message: error.message });
@@ -1018,6 +1039,7 @@ function createProjectReview({
     workspace?.viewers?.(viewers.size + hub.count(hubKey));
   }
   function notify(event, data) {
+    readsChanged();
     hub.notify(hubKey, event, data);
     for (const response of viewers.keys()) {
       try {
@@ -1616,10 +1638,12 @@ function createProjectReview({
     if (root === projectRoot) return;
     projectRoot = root;
     fingerprint = null;
+    readsChanged();
   }
   function closeViewerStreams() {
     stopComputerRecord();
     stopSyncContinues();
+    stopSyncChanges();
     clearViewerOpenLease();
     if (recordsWatch) clearInterval(recordsWatch);
     recordsWatch = null;
@@ -1630,8 +1654,13 @@ function createProjectReview({
     }
   }
   function handle(request, response, route, url) {
-    const read = () => request.method !== "GET" || route.startsWith("/api/events") ? serve(request, response, route, url) : withRecordReads(() => serve(request, response, route, url));
-    return workspace ? asWorkspaceView(read) : read();
+    const read = (target) => request.method !== "GET" || route.startsWith("/api/events") ? serve(request, target, route, url) : withRecordReads(() => serve(request, target, route, url));
+    const answer = (target) => workspace ? asWorkspaceView(() => read(target)) : read(target);
+    if (request.method === "GET" && route.startsWith("/api/") && !route.startsWith("/api/events")) {
+      return inFlightReads.answer(response, JSON.stringify(["GET", route, url.search, writableRequest(request)]), answer);
+    }
+    if (request.method === "GET" || request.method === "HEAD") return answer(response);
+    return Promise.resolve(answer(response)).finally(readsChanged);
   }
   async function serve(request, response, route, url) {
     if (await servePageRoute(request, response, route)) {
@@ -1744,6 +1773,13 @@ function createProjectReview({
     } else if (route === "/api/project-settings" && request.method === "GET") {
       if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
       else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
+    } else if (route === "/api/component-dependencies" && request.method === "GET") {
+      if (!workspace?.settings) {
+        sendJson(response, 404, { code: "repository_unknown", message: "Only a workspace of the review app reads a repository's component dependencies." });
+        return;
+      }
+      const answer = await componentDependencies({ access: workspace.settings, repository: url.searchParams.get("repository") ?? "", runtime: nativeSemanticRuntime });
+      sendJson(response, answer.status, answer.body);
     } else if (route === "/api/personal-settings" && request.method === "GET") {
       sendJson(response, 200, await readPersonalSettings({ projectRoot }));
     } else if (route === "/api/personal-settings" && request.method === "PUT") {
@@ -1776,20 +1812,23 @@ function createProjectReview({
         sendJson(response, 400, { code: "invalid_request", message: "The request must be a JSON object of action, target, input, and revision." });
         return;
       }
-      try {
-        const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, env: actionEnv, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
-        if (result.applied || result.wake !== void 0) forgetWorkspace();
-        sendJson(response, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {}, ...result.settings !== void 0 ? { settings: result.settings } : {}, ...result.problems !== void 0 ? { problems: result.problems } : {}, ...result.save !== void 0 ? { save: result.save } : {}, ...result.repository !== void 0 ? { repository: result.repository } : {} });
-        if (result.applied) {
-          const target = parseTarget(result.applied.target);
-          const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...result.artifact ? { artifact: result.artifact } : {} };
-          if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), note: result.note ?? null })).catch(() => {
-          });
-          else notify("action", event);
+      const identity = JSON.stringify(["apply", String(request.headers["x-prism-write"]), canonicalJson({ target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed })]);
+      await inFlight.answer(response, identity, async (answered) => {
+        try {
+          const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, env: actionEnv, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
+          if (result.applied || result.wake !== void 0) forgetViews();
+          sendJson(answered, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {}, ...result.settings !== void 0 ? { settings: result.settings } : {}, ...result.problems !== void 0 ? { problems: result.problems } : {}, ...result.save !== void 0 ? { save: result.save } : {}, ...result.repository !== void 0 ? { repository: result.repository } : {} });
+          if (result.applied) {
+            const target = parseTarget(result.applied.target);
+            const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...result.artifact ? { artifact: result.artifact } : {} };
+            if (onAction) await Promise.resolve(onAction(event, { shared: !["index", "machine", "agent"].includes(target?.kind), note: result.note ?? null })).catch(() => {
+            });
+            else notify("action", event);
+          }
+        } catch (error) {
+          sendActionError(answered, error);
         }
-      } catch (error) {
-        sendActionError(response, error);
-      }
+      });
     } else if (route === "/api/write-session" && request.method === "POST") {
       await exchangeWriteGrant(request, response, writeSessions);
     } else if (route === "/api/write-tab" && request.method === "POST") {

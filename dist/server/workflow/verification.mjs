@@ -2,28 +2,30 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { assertInput, describeErrors } from "./artifact-schema.mjs";
-import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { configuredCommand, findComponent, readComponents } from "./components.mjs";
+import { deriveDependencies, graphWaitPeriod, resolveCommit } from "./component-dependencies.mjs";
+import { dependencyNotice } from "./dependency-notices.mjs";
 import { changedBlobs, objectsAt } from "./git-objects.mjs";
 import { sessionCommandEnvironmentOf } from "../machine-environment.mjs";
-import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, RECORD_DIRECTORY, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
+import { appendRecord, listRecordEntries, locateRecord, readStoreFileBytes, recordStoreOf, STORE_FILE_BOUNDS } from "./record-store.mjs";
 import { repositoryId } from "./repository-names.mjs";
 import { changedPaths, contentTree, crossesComponent, setSliceRef, treeId, treeReadable } from "./slice-gate.mjs";
 import { acceptedDesign, checkFrozenTests, designProblems } from "./slice-design.mjs";
-import { readCoordinationState, updateCoordinationState } from "./state.mjs";
-import { readGateAnswer, sameShown, shownQuestion } from "./gate-answers.mjs";
+import { answerSandboxAskInChat, readCoordinationState, updateCoordinationState } from "./state.mjs";
+import { reviewAppReach } from "../session/review-app-reach.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
+import { KIND_ACCEPTS } from "./gate-resolutions.mjs";
+import { allowedResolution, allows as allowsCommand, askResolution, chosenOption, dataDirectoryOf, readEarlierAnswer, readEarlierApprovals, recordSandboxAsk, sameShown, SANDBOX_EXIT, shownQuestion, stateGate, withSandboxAsks } from "./sandbox-asks.mjs";
 import { markImplementer, reusedFrom, sliceTestCommand, testCommandState } from "./test-commands.mjs";
 import { publicRemote } from "./remote-url.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { harnessSandbox, keptSandbox, sandboxReasonText } from "../session/harness-sandbox.mjs";
-import { execGit } from "../git.mjs";
-const APPROVALS_FILE = "verification-approvals.json";
+import { execGit, execGitAsync } from "../git.mjs";
 const OUTPUT_TAIL_BYTES = 64 * 1024;
 const RECORDED_TAIL_CHARS = 4e3;
 const RETURNED_TAIL_CHARS = 2e4;
@@ -82,6 +84,25 @@ async function recordedSlices(root, initiative) {
   } catch {
     return {};
   }
+}
+async function uncommittedComponentChanges(root, initiative, slice) {
+  const changes = (await recordedSlices(root, initiative))[slice]?.componentChanges;
+  if (!Array.isArray(changes) || !changes.length) return null;
+  const { undeclaredChanges } = await import("./component-changes.mjs");
+  const { workflowConfigOf } = await import("./workflow-config.mjs");
+  const at = async (file) => {
+    const shown = await execGitAsync(["cat-file", "blob", `HEAD:${file}`], { cwd: root, encoding: "buffer" }).catch(() => null);
+    return shown === null ? null : shown.stdout;
+  };
+  let undeclared = changes;
+  try {
+    undeclared = undeclaredChanges(readComponents(workflowConfigOf(await at(".prism/workflow.yaml"), await at(".prism/workflow.md")).config), changes);
+  } catch {
+    undeclared = changes;
+  }
+  if (!undeclared.length) return null;
+  const named2 = undeclared.map((item) => item.change === "rename" ? `rename ${item.from} to ${item.component}` : item.change === "add" ? `add ${item.component} at ${item.folder}` : `remove ${item.component}`).join(", ");
+  return { status: "failed", reason: "component_change_uncommitted", slice, componentChanges: undeclared, message: `The configuration at HEAD does not declare this slice's component changes (${named2}), so the command did not run. Prism wrote them into .prism/workflow.yaml when the slice started; commit that change with the slice's code, then call verify_slice again.` };
 }
 async function recordedComponent(root, initiative, slice) {
   return (await recordedSlices(root, initiative))[slice]?.component ?? void 0;
@@ -145,28 +166,6 @@ async function commandNeeded(root, initiative, slice, target, design) {
   const stored = await appendRecord(root, { kind: "runs", initiative, slice }, id, { kind: "verification", startedAt: at, finishedAt: at, command: null, component: needed.component, designAcceptedAt: design.acceptedAt, durationMs: 0, exitCode: null, signal: null, timedOut: false, passed: false, reason: "test_command_needed", state: needed.state, stale: needed.stale, changedManifests: needed.changedManifests, missing: needed.missing, gate: needed.gate, outputTail: "", tree: null, checkout });
   return { status: "test_command_needed", slice, component: needed.component, state: needed.state, stale: needed.stale, changedManifests: needed.changedManifests, missing: needed.missing, gate: needed.gate, run: stored.path, message: needed.message };
 }
-function dataDirectoryOf(dataDirectory) {
-  return dataDirectory || process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), RECORD_DIRECTORY);
-}
-async function withApprovals(dataDirectory, action) {
-  const directory = dataDirectoryOf(dataDirectory);
-  await mkdir(directory, { recursive: true });
-  const target = path.join(directory, APPROVALS_FILE);
-  return withArtifactLock(target, () => withFileLock(target, async () => {
-    let store;
-    try {
-      store = parseStoreJson(await readFile(target, "utf8"));
-    } catch {
-      store = null;
-    }
-    if (!store || store.schemaVersion !== 1 || typeof store.approved !== "object" || typeof store.requests !== "object") store = { schemaVersion: 1, approved: {}, requests: {} };
-    const before = JSON.stringify(store);
-    const result = await action(store);
-    if (JSON.stringify(store) !== before) await writeAtomically(target, `${JSON.stringify(store, null, 2)}
-`);
-    return result;
-  }, fail));
-}
 async function gateChange(projectRoot, initiative, changes) {
   for (let attempt = 0; ; attempt += 1) {
     const current = await readCoordinationState({ projectRoot, initiative });
@@ -176,10 +175,6 @@ async function gateChange(projectRoot, initiative, changes) {
       if (error.code !== "revision_conflict" || attempt >= 3) throw error;
     }
   }
-}
-async function pendingGate(projectRoot, initiative, id) {
-  const state = await readCoordinationState({ projectRoot, initiative });
-  return (state.state?.pending ?? []).find((item) => item && typeof item === "object" && item.id === id) ?? null;
 }
 const APPROVAL_CONTEXT = "A slice is done only when Prism itself runs the project's tests and they pass. Prism has not run this command in this folder on this machine before, and the agent's harness runs its commands in a sandbox, or Prism cannot tell whether it does, so it asks you once. Prism runs no sandbox of its own: whatever the command runs, runs with your shell and your rights outside any sandbox, so check that it is the test command you expect.";
 const configFileOf = (config) => typeof config?.file === "string" ? config.file : ".prism/workflow.md";
@@ -195,73 +190,134 @@ function approvalQuestion(command, folder, declaredFolder, key) {
     `Approval key: ${key.slice(0, 12)}`
   ].join("\n");
 }
-const UNRECORDED_ALLOW = Symbol("unrecorded allow");
-const UNRECORDED_ALLOW_REASON = "No answer in this machine's review app allowed this command, so Prism closed this gate and asks again.";
-const MISMATCHED_ANSWER = Symbol("mismatched answer");
-const MISMATCHED_ANSWER_REASON = "No answer in this machine's review app allowed this command: the question the review page showed did not match the one Prism asked, so Prism closed this gate and asks again.";
-const askedQuestion = (operation) => shownQuestion(operation);
-async function personAnswer(request, gate, stated) {
-  const recorded = await readGateAnswer({ initiative: request.initiative, gate });
-  if (recorded) {
-    if (!sameShown(recorded.shown, request.asked)) return MISMATCHED_ANSWER;
-    if (recorded.choice === ALLOW && !sameShown(recorded.chosen, request.asked.options.find((item) => item.id === ALLOW))) return MISMATCHED_ANSWER;
-    return recorded;
+const ONLY_REVIEW_APP = "The ask to run a test command outside a harness's sandbox accepts only the person's answer in a review app, on this or any machine that shares the records; call verify_slice without chatApproval and wait for the answer with wait_for_user_gate.";
+function refuseChatApproval(approvalGate) {
+  throw fail("resolution_not_accepted", ONLY_REVIEW_APP, { ...approvalGate ? { gate: approvalGate } : {}, kind: SANDBOX_EXIT, resolver: "quoted-answer", accepts: [...KIND_ACCEPTS[SANDBOX_EXIT]] });
+}
+const noReviewApp = () => reviewAppReach().reachable === "unreachable";
+const CHAT_ELSEWHERE = "chatApproval answers only an ask that this machine's verification made and keeps; call verify_slice without approvalGate and chatApproval to ask again.";
+const QUOTE_DID_NOT_COUNT = "The person's chat answer did not count: this gate no longer shows the question Prism asked, so Prism closed it and asks again.";
+function ownChatAsk(asks, approvalGate, root, initiative, scope) {
+  const ask = approvalGate ? asks.find((item) => item.gate === approvalGate && item.root === root && item.initiative === initiative && item.scope === scope && !item.allowedBy && item.asked) : void 0;
+  if (!ask) throw fail("validation_failed", CHAT_ELSEWHERE);
+  return ask;
+}
+async function chatAllow(root, ask, quote) {
+  const { counted } = await answerSandboxAskInChat({ projectRoot: root, initiative: ask.initiative, id: ask.gate, askedAt: ask.askedAt, quote, choice: ALLOW, notCounted: QUOTE_DID_NOT_COUNT, matches: (gate) => sameShown(shownQuestion(gate), ask.asked) });
+  if (!counted) return null;
+  const resolution = await askResolution(root, ask);
+  return allowsCommand(resolution, { ownAsk: true }) ? resolution : null;
+}
+async function earlierAsk(root, id, request) {
+  if (!request || typeof request.initiative !== "string") return null;
+  const found = await stateGate(root, request.initiative, id);
+  if (!found?.pending || typeof found.gate.askedAt !== "string") return null;
+  const pairs = request.kind === "dependents" ? Array.isArray(request.pairs) ? request.pairs : [] : [{ key: request.key, command: null, folder: null }];
+  const commands = pairs.filter((item) => typeof item?.key === "string").map((item) => ({ key: item.key, command: typeof item.command === "string" ? item.command : "", cwd: "", folder: typeof item.folder === "string" ? item.folder : "" }));
+  if (!commands.length) return null;
+  const asked = request.asked && typeof request.asked === "object" ? shownQuestion(request.asked) : null;
+  const answered = asked ? await readEarlierAnswer(request.initiative, id) : null;
+  return { gate: id, initiative: request.initiative, askedAt: found.gate.askedAt, root, ...request.kind === "dependents" ? { scope: request.scope } : {}, ...asked ? { asked } : {}, ...answered ? { answered } : {}, commands };
+}
+async function askStanding(root, ask) {
+  const found = ask.asked ? await stateGate(root, ask.initiative, ask.gate) : null;
+  const closing = (reason) => async () => {
+    if ((await stateGate(root, ask.initiative, ask.gate))?.pending) await gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate, reason }] }).catch(() => {
+    });
+    return null;
+  };
+  const mismatched = () => (found?.pending ? gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate, reason: MISMATCHED_ANSWER_REASON }] }).catch(() => {
+  }) : Promise.resolve()).then(() => null);
+  const unrecorded = closing(UNRECORDED_ALLOW_REASON);
+  if (ask.asked) {
+    const stated = found && found.gate.askedAt === ask.askedAt ? shownQuestion(found.gate) : null;
+    if (!sameShown(stated, ask.asked) || ask.answered && !sameShown(ask.answered.shown, ask.asked)) return mismatched();
   }
-  return stated.choice === ALLOW ? UNRECORDED_ALLOW : stated;
+  const resolution = await askResolution(root, ask);
+  const own = Boolean(ask.asked);
+  if (!resolution) return (await stateGate(root, ask.initiative, ask.gate))?.pending ? { status: "approval_needed" } : null;
+  const resolve = () => gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate }] }).catch(() => {
+  });
+  const pending = (await stateGate(root, ask.initiative, ask.gate))?.pending;
+  if (allowsCommand(resolution, { ownAsk: own })) {
+    if (ask.asked && ask.answered && !sameShown(ask.answered.chosen, chosenOption(ask.asked, ALLOW))) return mismatched();
+    if (own && resolution.resolver === "review-app" && !ask.answered && !await recordsOutsideProject(root)) return unrecorded();
+    if (pending) await resolve();
+    return { allowedBy: resolution };
+  }
+  if (resolution.resolver === "review-app" && resolution.outcome === "answered") {
+    if (pending) await resolve();
+    return { status: resolution.choice === DECLINE ? "declined" : "approval_unclear", note: resolution.note ?? null };
+  }
+  return null;
 }
-function reviewBrowserUnreachable(env = process.env) {
-  return env.CLAUDE_CODE_REMOTE === "true";
-}
+const UNRECORDED_ALLOW_REASON = "No answer in this machine's review app allowed this command, so Prism closed this gate and asks again.";
+const recordsOutsideProject = (root) => recordStoreOf(root).then((store) => Boolean(store?.external), () => false);
+const MISMATCHED_ANSWER_REASON = "No answer in a review app allowed this command: the question the review page showed did not match the one Prism asked, so Prism closed this gate and asks again.";
 async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, reason, harness, configFile = ".prism/workflow.md" }) {
   const key = approvalKey(cwd, command);
-  if (chatApproval && !reviewBrowserUnreachable()) throw fail("chat_approval_unavailable", "This session can open the review browser, so the user allows the test command there, not in chat. Call verify_slice without chatApproval.");
-  return withApprovals(dataDirectory, async (store) => {
-    if (store.approved[key]) return { approved: true, key };
-    if (approvalGate && store.requests[approvalGate] && store.requests[approvalGate].key !== key) throw fail("approval_mismatch", `The gate ${approvalGate} asked about another test command or folder. Call verify_slice without approvalGate to ask about the configured one.`);
-    if (chatApproval && !(approvalGate && store.requests[approvalGate])) throw fail("validation_failed", "chatApproval answers the approval gate that verify_slice opened, so pass that gate's id as approvalGate.");
-    const requested = approvalGate && store.requests[approvalGate] ? approvalGate : Object.entries(store.requests).find(([, item]) => item.key === key && item.initiative === initiative)?.[0];
-    if (requested) {
-      const request = store.requests[requested];
-      const gate = await pendingGate(root, request.initiative, requested);
-      const answer = gate?.answer ? await personAnswer(request, requested, gate.answer) : null;
-      if (!gate) {
-        delete store.requests[requested];
-      } else if (answer === UNRECORDED_ALLOW || answer === MISMATCHED_ANSWER) {
-        delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: answer === UNRECORDED_ALLOW ? UNRECORDED_ALLOW_REASON : MISMATCHED_ANSWER_REASON }] }).catch(() => {
-        });
-      } else if (answer?.choice === ALLOW) {
-        store.approved[key] = { root, folder, command, approvedAt: answer.answeredAt, gate: requested };
-        delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {
-        });
-        return { approved: true, key };
-      } else if (answer) {
-        delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {
-        });
-        return { approved: false, key, status: answer.choice === DECLINE ? "declined" : "approval_unclear", gateId: requested, note: answer.note ?? null };
-      } else if (chatApproval) {
-        const quote = chatApproval.quote.trim();
-        const approvedAt = (/* @__PURE__ */ new Date()).toISOString();
-        store.approved[key] = { root, folder, command, approvedAt, gate: requested, via: "chat", quote };
-        delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: `The user allowed this command in chat, as recorded by the agent: "${quote}"` }] }).catch(() => {
-        });
-        return { approved: true, key };
-      } else {
-        return { approved: false, key, status: "approval_needed", gateId: requested };
+  const earlier = await readEarlierApprovals(dataDirectory);
+  return withSandboxAsks(async (asks) => {
+    const mismatch = () => fail("approval_mismatch", `The gate ${approvalGate} asked about another test command or folder. Call verify_slice without approvalGate to ask about the configured one.`);
+    const asksOther = (ask2) => ask2.scope !== void 0 || ask2.commands.length !== 1 || ask2.commands[0].key !== key;
+    let ask = null;
+    let chatEnded = false;
+    if (chatApproval) {
+      const own = ownChatAsk(asks, approvalGate, root, initiative);
+      if (asksOther(own)) throw mismatch();
+      const allowedBy2 = await chatAllow(root, own, chatApproval.quote);
+      if (allowedBy2) {
+        asks.splice(asks.indexOf(own), 1, { ...own, commands: [{ key, command, cwd, folder }], allowedBy: allowedBy2 });
+        return { approved: true, key, allowedBy: allowedBy2 };
+      }
+      asks.splice(asks.indexOf(own), 1);
+      chatEnded = true;
+    }
+    const allowedBy = allowedResolution(asks, earlier, key);
+    if (allowedBy) return { approved: true, key, allowedBy };
+    const named2 = approvalGate && !chatEnded ? asks.find((item) => item.gate === approvalGate && item.initiative === initiative && !item.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
+    if (named2 && asksOther(named2)) throw mismatch();
+    ask = named2 ?? asks.find((item) => !item.allowedBy && item.scope === void 0 && item.initiative === initiative && item.commands.length === 1 && item.commands[0].key === key) ?? null;
+    if (!ask) {
+      for (const [id, request] of Object.entries(earlier.requests)) {
+        if (request?.kind === "dependents" || request?.key !== key || request?.initiative !== initiative) continue;
+        ask = await earlierAsk(root, id, request);
+        if (ask) break;
       }
     }
-    const ask = { op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: `${APPROVAL_CONTEXT} ${sandboxReasonText(reason, harness)}`, artifacts: [configFile], options: [
-      { id: ALLOW, label: "Allow this command", consequence: "Prism runs it now and on every later verification that uses this exact command in this folder." },
+    if (ask) {
+      const own = asks.includes(ask);
+      const standing = await askStanding(root, ask);
+      if (standing?.allowedBy) {
+        const kept = { ...ask, commands: [{ key, command, cwd, folder }], allowedBy: standing.allowedBy };
+        if (own) asks.splice(asks.indexOf(ask), 1, kept);
+        else asks.push(kept);
+        return { approved: true, key, allowedBy: standing.allowedBy };
+      }
+      if (standing?.status === "approval_needed") {
+        if (!own) asks.push({ ...ask, commands: [{ key, command, cwd, folder }] });
+        return { approved: false, key, status: "approval_needed", gateId: ask.gate };
+      }
+      if (own) asks.splice(asks.indexOf(ask), 1);
+      if (standing) return { approved: false, key, status: standing.status, gateId: ask.gate, note: standing.note };
+    }
+    const operation = { op: "ask", kind: "decision", slice, question: approvalQuestion(command, folder, declaredFolder, key), context: `${APPROVAL_CONTEXT} ${sandboxReasonText(reason, harness)}`, artifacts: [configFile], options: [
+      { id: ALLOW, label: "Allow this command", consequence: "Prism runs it now and on every later verification on this machine that uses this exact command in this folder." },
       { id: DECLINE, label: "Decline", consequence: "Prism does not run it, and the slice stays unverified until the command changes or you allow it." }
     ], recommended: APPROVAL_RECOMMENDATION };
-    const opened = await gateChange(root, initiative, { gateOperations: [ask] });
-    const gateId = opened.openedGates[0].id;
-    store.requests[gateId] = { key, initiative, askedAt: (/* @__PURE__ */ new Date()).toISOString(), asked: askedQuestion(ask) };
-    return { approved: false, key, status: "approval_needed", gateId };
+    const opened = await gateChange(root, initiative, { gateOperations: [operation] });
+    const gate = opened.openedGates[0];
+    const askedAt = await askedAtOf(root, initiative, gate);
+    await recordSandboxAsk(root, initiative, { id: gate.id, askedAt }, [{ command, folder }]);
+    asks.push({ gate: gate.id, initiative, askedAt, root, asked: shownQuestion(operation), commands: [{ key, command, cwd, folder }] });
+    return { approved: false, key, status: "approval_needed", gateId: gate.id };
   });
+}
+async function askedAtOf(root, initiative, opened) {
+  if (typeof opened?.askedAt === "string") return opened.askedAt;
+  const found = await stateGate(root, initiative, opened.id);
+  if (typeof found?.gate?.askedAt !== "string") throw fail("invalid_state", `The ask ${opened.id} has no askedAt in the coordination state, so Prism cannot keep it.`);
+  return found.gate.askedAt;
 }
 function tail(value, limit) {
   return value.length > limit ? value.slice(value.length - limit) : value;
@@ -406,6 +462,15 @@ async function crossingPaths(root, initiative, slice, { component, declaration }
   const folder = component === declaration.root ? "" : component.folder;
   return changed.filter((file) => !explained.has(file) && crossesComponent(design.startDeclaration, component.identity, folder, file)).sort();
 }
+async function crossesNow(root, initiative, slice, target, design) {
+  if (!target.component || !design.startTree || !design.startDeclaration) return false;
+  const frozen = await checkFrozenTests(root, design.frozenTests);
+  if (frozen.changed.length || frozen.missing.length) return false;
+  const tree = await contentTree(root, target.config).catch(() => null);
+  if (!tree) return false;
+  const crossing = await crossingPaths(root, initiative, slice, target, design, tree).catch(() => null);
+  return Boolean(crossing?.length);
+}
 async function runFiles(root, design, tree) {
   const frozen = design.frozenTests.map((item) => item?.path).filter((item) => typeof item === "string");
   const changed = treeId(design.startTree) && await treeReadable(root, design.startTree) ? await changedBlobs(root, design.startTree, tree) : null;
@@ -415,13 +480,13 @@ async function runFiles(root, design, tree) {
   const files = [...blobs].map(([file, blob]) => ({ path: file, blob })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return { files: files.slice(0, MAX_RUN_FILES), filesFrom: changed === null ? "frozen-tests" : "start-content", ...files.length > MAX_RUN_FILES ? { filesTruncated: true } : {} };
 }
-async function verificationRun({ root, initiative, slice, target, key, design, sandbox, signal, onProgress, dataDirectory }) {
+async function verificationRun({ root, initiative, slice, target, key, allowedBy = null, design, sandbox, signal, onProgress, dataDirectory }) {
   const { command, config } = target;
   const startedAt = (/* @__PURE__ */ new Date()).toISOString();
   const id = `verification-${String(Date.now()).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
   const frozen = await checkFrozenTests(root, design.frozenTests);
   let log = null;
-  const base = { kind: "verification", startedAt, command, folder: target.folder, ...target.component ? { component: target.component.identity } : {}, ...target.testCommand ? { testCommand: target.testCommand } : {}, sandbox, commandDigest: key, designAcceptedAt: design.acceptedAt, frozen };
+  const base = { kind: "verification", startedAt, command, folder: target.folder, ...target.component ? { component: target.component.identity } : {}, ...target.testCommand ? { testCommand: target.testCommand } : {}, sandbox, commandDigest: key, allowedBy: allowedBy ?? null, designAcceptedAt: design.acceptedAt, frozen };
   const stopped = { durationMs: 0, exitCode: null, signal: null, timedOut: false, passed: false, outputTail: "" };
   let entry;
   if (frozen.changed.length || frozen.missing.length) {
@@ -495,40 +560,57 @@ function resultOf(run) {
   const message = run.reason === "start_content_missing" && run.startContent === "undeclared" ? UNDECLARED_START : REASONS[run.reason];
   return { status: run.passed ? "passed" : "failed", ...rest, ...run.reason ? { message } : {}, outputTail: tail(output ?? "", RETURNED_TAIL_CHARS) };
 }
-async function verifySlice({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity, harness = {} }) {
+async function verifySlice(input) {
+  const result = await verifySliceAnswer(input);
+  let declaration = null;
+  try {
+    declaration = readComponents(await readWorkflowConfig(await realpath(input.projectRoot)));
+  } catch {
+    declaration = null;
+  }
+  const notices = dependencyNotice("verify_slice", await realpath(input.projectRoot).catch(() => input.projectRoot), declaration);
+  return notices.length && result && typeof result === "object" ? { ...result, notices } : result;
+}
+async function verifySliceAnswer({ projectRoot, initiative, slice, approvalGate, chatApproval, contractDefects, dependents, dataDirectory, signal, onProgress, maxWaitMs = Infinity, runtime, graphWaitMs, harness = {} }) {
   try {
     assertInput(VERIFY_SLICE_SCHEMA, { projectRoot, initiative, slice, ...approvalGate ? { approvalGate } : {}, ...chatApproval ? { chatApproval } : {}, ...contractDefects ? { contractDefects } : {}, ...dependents === void 0 ? {} : { dependents } });
   } catch (error) {
     throw fail("validation_failed", `The verification arguments are invalid: ${describeErrors(error.errors)}`, { errors: error.errors });
   }
+  if (chatApproval && !noReviewApp()) refuseChatApproval(approvalGate);
   const root = await realpath(projectRoot);
   await refuseShipped(root, initiative);
   if (dependents !== true) await markImplementer(root, initiative, slice);
-  if (dependents === true) return dependentsRun({ root, initiative, scope: slice, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs, harness });
+  if (dependents === true) return dependentsRun({ root, initiative, scope: slice, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs, runtime, graphWaitMs, harness });
   const design = await acceptedDesign(root, initiative, slice);
   if (!design) throw fail("design_missing", `The slice ${slice} has no accepted design. Accept it with the update_initiative accept_design operation before verification.`);
   if (design.staged) throw fail("slice_not_started", `The slice ${slice} has not started, so its frozen tests are not in place. Start it with the update_initiative set_status in-progress operation.`);
   if (contractDefects) return reportContractDefects(root, initiative, slice, design, contractDefects);
+  const uncommitted = await uncommittedComponentChanges(root, initiative, slice);
+  if (uncommitted) return uncommitted;
   const target = await verificationTarget(root, initiative, slice, design);
   if (target.needed) return commandNeeded(root, initiative, slice, target, design);
   const { command, folder, declaredFolder, cwd } = target;
   const names = named(target);
   const where = folder === "" ? "the project root" : `the folder ${folder}`;
+  const crossed = await crossesNow(root, initiative, slice, target, design);
   const facts = await harnessSandbox({ root, facts: harness });
   const keeping = keptSandbox(facts);
   const described = { state: facts.state, harness: facts.harness, source: facts.source };
   let sandbox = { ...described, kept: keeping.kept };
   let key = approvalKey(cwd, command);
-  if (keeping.kept === null) {
+  let allowedBy = null;
+  if (keeping.kept === null && !crossed) {
     const asking = { ...described, kept: null, reason: keeping.reason };
     const allowed = await approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, reason: keeping.reason, harness: facts.harness, configFile: configFileOf(target.config) });
     if (!allowed.approved) {
       if (allowed.status === "declined") return { status: "declined", gateId: allowed.gateId, ...names, sandbox: asking, note: allowed.note, message: "The user declined this test command, so it did not run." };
       if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, ...names, sandbox: asking, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the command, so it did not run. Read the note, then call verify_slice without approvalGate to ask again." };
-      if (reviewBrowserUnreachable()) return { status: "approval_needed", gateId: allowed.gateId, ...names, sandbox: asking, chatApproval: true, message: `${sandboxReasonText(keeping.reason, facts.harness)} The user cannot open the review browser from this cloud session. Ask them in chat whether Prism may run this exact test command in ${where}: ${command}. When they allow it, call verify_slice again with approvalGate ${allowed.gateId} and chatApproval quoting their answer word for word.` };
-      return { status: "approval_needed", gateId: allowed.gateId, ...names, sandbox: asking, message: `${sandboxReasonText(keeping.reason, facts.harness)} The user must allow the test command in the review browser first. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with approvalGate ${allowed.gateId}.` };
+      if (noReviewApp()) return { status: "approval_needed", gateId: allowed.gateId, ...names, sandbox: asking, chatApproval: true, message: `${sandboxReasonText(keeping.reason, facts.harness)} No review app is reachable from this session. Ask the person in the conversation whether Prism may run this exact test command in ${where}: ${command}. Then call verify_slice again with approvalGate ${allowed.gateId} and chatApproval quoting their answer word for word; Prism keeps it as an agent's record of their words, and the command then runs only on this machine.` };
+      return { status: "approval_needed", gateId: allowed.gateId, ...names, sandbox: asking, message: `${sandboxReasonText(keeping.reason, facts.harness)} The person must allow the test command ${command} in ${where} in a review app first, on this or any machine that shares the records; it then runs only on this machine. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with approvalGate ${allowed.gateId}.` };
     }
     key = allowed.key;
+    allowedBy = allowed.allowedBy ?? null;
     sandbox = { ...described, kept: "approved" };
   }
   const jobKey = `${root}\0${initiative}\0${slice}`;
@@ -541,7 +623,7 @@ async function verifySlice({ projectRoot, initiative, slice, approvalGate, chatA
     if (!change) return { ...resultOf(unreturned.run), repeated: true, repeatMessage: `This is the result of the run that finished at ${unreturned.run.finishedAt}, which no call had returned yet. The work tree and the frozen tests are unchanged since it started, so the command did not run again.` };
     rerunMessage = `${change}, so the command ran again.`;
   }
-  const waited = await awaitJob(jobKey, signature, (jobSignal, progress) => verificationRun({ root, initiative, slice, target, key, design, sandbox, dataDirectory, signal: jobSignal, onProgress: progress }).then((run) => completeSlice(root, initiative, slice, design, run)), { signal, onProgress, maxWaitMs, keepUnreturned: true });
+  const waited = await awaitJob(jobKey, signature, (jobSignal, progress) => verificationRun({ root, initiative, slice, target, key, allowedBy, design, sandbox, dataDirectory, signal: jobSignal, onProgress: progress }).then((run) => completeSlice(root, initiative, slice, design, run)), { signal, onProgress, maxWaitMs, keepUnreturned: true });
   const rerun = rerunMessage ? { rerunMessage } : {};
   if (waited.running) return { status: "running", ...names, sandbox, startedAt: waited.startedAt, ...rerun, message: "The run continues in the Prism server. Call verify_slice again with the same arguments to keep waiting for its result." };
   return waited.finished.reason === "cancelled" && signal?.aborted ? { status: "cancelled" } : { ...resultOf(waited.finished), ...rerun };
@@ -650,63 +732,85 @@ function dependentsQuestion(scope, pairs, key) {
   throw fail("approval_too_large", `The dependents of ${scope} need ${pairs.length} test commands that one approval question cannot list in full, so nothing was asked or run. Give the components fewer distinct test commands or folders, for example by running one command in the project root.`, { scope });
 }
 async function dependentsApproval({ root, initiative, scope, pairs, approvalGate, chatApproval, dataDirectory, reason, harness }) {
-  if (chatApproval && !reviewBrowserUnreachable()) throw fail("chat_approval_unavailable", "This session can open the review browser, so the user allows the test commands there, not in chat. Call verify_slice without chatApproval.");
-  return withApprovals(dataDirectory, async (store) => {
-    const pending = pairs.filter((pair) => !store.approved[pair.key]);
-    if (!pending.length) return { approved: true, declined: /* @__PURE__ */ new Set(), gateId: null };
-    const wanted = pending.map((pair) => pair.key).sort().join("\n");
-    const covers = (request) => request?.kind === "dependents" && request.initiative === initiative && request.scope === scope && Array.isArray(request.pairs) && request.pairs.filter((item) => !store.approved[item?.key]).map((item) => item?.key).sort().join("\n") === wanted;
-    if (approvalGate && store.requests[approvalGate] && !covers(store.requests[approvalGate])) throw fail("approval_mismatch", `The gate ${approvalGate} asked about other test commands or folders. Call verify_slice with dependents and without approvalGate to ask about the ones this run needs.`);
-    if (chatApproval && !(approvalGate && store.requests[approvalGate])) throw fail("validation_failed", "chatApproval answers the approval gate that verify_slice opened, so pass that gate's id as approvalGate.");
-    const requested = approvalGate && store.requests[approvalGate] ? approvalGate : Object.entries(store.requests).find(([, item]) => covers(item))?.[0];
-    if (requested) {
-      const request = store.requests[requested];
-      const gate = await pendingGate(root, request.initiative, requested);
-      const allowAll = (approvedAt, extra = {}) => {
-        for (const item of request.pairs) store.approved[item.key] ??= { root, folder: item.folder, command: item.command, approvedAt, gate: requested, ...extra };
-        delete store.requests[requested];
-      };
-      const answer = gate?.answer ? await personAnswer(request, requested, gate.answer) : null;
-      if (!gate) {
-        delete store.requests[requested];
-      } else if (answer === UNRECORDED_ALLOW || answer === MISMATCHED_ANSWER) {
-        delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: answer === UNRECORDED_ALLOW ? UNRECORDED_ALLOW_REASON : MISMATCHED_ANSWER_REASON }] }).catch(() => {
-        });
-      } else if (answer?.choice === ALLOW) {
-        allowAll(answer.answeredAt);
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {
-        });
-        return { approved: true, declined: /* @__PURE__ */ new Set(), gateId: requested };
-      } else if (answer) {
-        delete store.requests[requested];
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested }] }).catch(() => {
-        });
-        if (answer.choice === DECLINE) return { approved: true, declined: new Set(pending.map((pair) => pair.key)), gateId: requested, note: answer.note ?? null };
-        return { approved: false, status: "approval_unclear", gateId: requested, pending, note: answer.note ?? null };
-      } else if (chatApproval) {
-        const quote = chatApproval.quote.trim();
-        allowAll((/* @__PURE__ */ new Date()).toISOString(), { via: "chat", quote });
-        await gateChange(root, request.initiative, { gateOperations: [{ op: "resolve", id: requested, reason: `The user allowed these commands in chat, as recorded by the agent: "${quote}"` }] }).catch(() => {
-        });
-        return { approved: true, declined: /* @__PURE__ */ new Set(), gateId: requested };
-      } else {
-        return { approved: false, status: "approval_needed", gateId: requested, pending };
+  const earlier = await readEarlierApprovals(dataDirectory);
+  return withSandboxAsks(async (asks) => {
+    const allowedBy = /* @__PURE__ */ new Map();
+    const allowedNow = () => {
+      for (const pair of pairs) {
+        const resolution = allowedResolution(asks, earlier, pair.key);
+        if (resolution) allowedBy.set(pair.key, resolution);
+      }
+      return pairs.filter((pair) => !allowedBy.has(pair.key));
+    };
+    let pending = allowedNow();
+    const wantedOf = (list) => list.map((pair) => pair.key).sort().join("\n");
+    const covers = (ask2) => Boolean(ask2 && !ask2.allowedBy && ask2.initiative === initiative && ask2.scope === scope && ask2.commands.filter((item) => !allowedResolution(asks, earlier, item.key)).map((item) => item.key).sort().join("\n") === wantedOf(pending));
+    const placedCommands = (ask2) => ask2.commands.map((item) => {
+      const pair = pairs.find((candidate) => candidate.key === item.key);
+      return pair ? { key: pair.key, command: pair.command, cwd: pair.cwd, folder: pair.folder } : item;
+    }).filter((item) => item.cwd);
+    let chatEnded = false;
+    if (chatApproval) {
+      const own = ownChatAsk(asks, approvalGate, root, initiative, scope);
+      if (!covers(own)) throw fail("approval_mismatch", `The gate ${approvalGate} asked about other test commands or folders. Call verify_slice with dependents and without approvalGate to ask about the ones this run needs.`);
+      const quoted = await chatAllow(root, own, chatApproval.quote);
+      if (quoted) {
+        asks.splice(asks.indexOf(own), 1, { ...own, commands: placedCommands(own), allowedBy: quoted });
+        allowedNow();
+        return { approved: true, declined: /* @__PURE__ */ new Set(), gateId: own.gate, allowedBy };
+      }
+      asks.splice(asks.indexOf(own), 1);
+      chatEnded = true;
+      pending = allowedNow();
+    }
+    if (!pending.length) return { approved: true, declined: /* @__PURE__ */ new Set(), gateId: null, allowedBy };
+    const named2 = approvalGate && !chatEnded ? asks.find((ask2) => ask2.gate === approvalGate && ask2.initiative === initiative && !ask2.allowedBy) ?? await earlierAsk(root, approvalGate, earlier.requests[approvalGate]) : null;
+    if (named2 && !covers(named2)) throw fail("approval_mismatch", `The gate ${approvalGate} asked about other test commands or folders. Call verify_slice with dependents and without approvalGate to ask about the ones this run needs.`);
+    let ask = named2 ?? asks.find((item) => covers(item)) ?? null;
+    if (!ask) {
+      for (const [id, request] of Object.entries(earlier.requests)) {
+        if (request?.kind !== "dependents" || request.initiative !== initiative || request.scope !== scope) continue;
+        const candidate = await earlierAsk(root, id, request);
+        if (covers(candidate)) {
+          ask = candidate;
+          break;
+        }
       }
     }
-    const key = digest(pending.map((pair) => pair.key).sort().join("\n"));
+    if (ask) {
+      const own = asks.includes(ask);
+      const commands = placedCommands(ask);
+      const standing = await askStanding(root, ask);
+      if (standing?.allowedBy) {
+        const kept = { ...ask, commands, allowedBy: standing.allowedBy };
+        if (own) asks.splice(asks.indexOf(ask), 1, kept);
+        else asks.push(kept);
+        allowedNow();
+        return { approved: true, declined: /* @__PURE__ */ new Set(), gateId: ask.gate, allowedBy };
+      }
+      if (standing?.status === "approval_needed") {
+        if (!own) asks.push({ ...ask, commands });
+        return { approved: false, status: "approval_needed", gateId: ask.gate, pending };
+      }
+      if (own) asks.splice(asks.indexOf(ask), 1);
+      if (standing?.status === "declined") return { approved: true, declined: new Set(pending.map((pair) => pair.key)), gateId: ask.gate, note: standing.note, allowedBy };
+      if (standing) return { approved: false, status: "approval_unclear", gateId: ask.gate, pending, note: standing.note };
+    }
+    const key = digest(wantedOf(pending));
     const configFile = configFileOf(await readWorkflowConfig(root).catch(() => null));
-    const ask = { op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: `${DEPENDENTS_CONTEXT} ${sandboxReasonText(reason, harness)}`, artifacts: [configFile], options: [
-      { id: ALLOW, label: "Allow these commands", consequence: "Prism runs every listed command in its folder now and on later runs of the same commands there." },
+    const operation = { op: "ask", kind: "decision", slice: scope, question: dependentsQuestion(scope, pending, key), context: `${DEPENDENTS_CONTEXT} ${sandboxReasonText(reason, harness)}`, artifacts: [configFile], options: [
+      { id: ALLOW, label: "Allow these commands", consequence: "Prism runs every listed command in its folder now and on later runs of the same commands there on this machine." },
       { id: DECLINE, label: "Decline", consequence: "Prism runs none of them, and the components they test block shipping until a later run passes." }
     ], recommended: APPROVAL_RECOMMENDATION };
-    const opened = await gateChange(root, initiative, { gateOperations: [ask] });
-    const gateId = opened.openedGates[0].id;
-    store.requests[gateId] = { kind: "dependents", initiative, scope, pairs: pending.map(({ key: pairKey, command, folder }) => ({ key: pairKey, command, folder })), askedAt: (/* @__PURE__ */ new Date()).toISOString(), asked: askedQuestion(ask) };
-    return { approved: false, status: "approval_needed", gateId, pending };
+    const opened = await gateChange(root, initiative, { gateOperations: [operation] });
+    const gate = opened.openedGates[0];
+    const askedAt = await askedAtOf(root, initiative, gate);
+    await recordSandboxAsk(root, initiative, { id: gate.id, askedAt }, pending.map(({ command, folder }) => ({ command, folder })));
+    asks.push({ gate: gate.id, initiative, askedAt, root, scope, asked: shownQuestion(operation), commands: pending.map(({ key: pairKey, command, cwd, folder }) => ({ key: pairKey, command, cwd, folder })) });
+    return { approved: false, status: "approval_needed", gateId: gate.id, pending };
   });
 }
-async function dependentsRun({ root, initiative, scope, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs, harness = {} }) {
+async function dependentsRun({ root, initiative, scope, approvalGate, chatApproval, contractDefects, dataDirectory, signal, onProgress, maxWaitMs, runtime, graphWaitMs, harness = {} }) {
   if (contractDefects) throw fail("validation_failed", "A dependents' run takes no contract defects. Report a wrong contract clause with verify_slice on the slice whose contract it is, without dependents.");
   const { fitScopes, readInitiative, scopeDependents, scopeLeaves } = await import("./initiative.mjs");
   const { loaded } = await readInitiative(root, initiative);
@@ -722,11 +826,22 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
   if (settled && approvalGate && settled.gate === approvalGate) return dependentsResult(settled.run);
   settledDependents.delete(jobKey);
   const config = await readWorkflowConfig(root);
-  const declaration = readComponents(config);
-  const dependents = scopeDependents(record, scope, declaration);
-  if (!dependents.length) return { status: "no_dependents", scope, components: [], message: `No component of this repository depends on the components of ${scope}, so nothing ran and nothing was recorded.` };
+  const commit = await resolveCommit(root).catch(() => "");
+  if (!commit) throw fail("validation_failed", `The checkout has no commit at HEAD, so Prism cannot derive the dependents of ${scope}. Commit the scope's work first.`, { scope });
+  const checkout = readComponents(config);
+  const derivation = await awaitDerivation(jobKey, root, commit, { runtime, graphWaitMs }, { signal, maxWaitMs });
+  if (derivation.running && signal?.aborted) return { status: "cancelled", scope };
+  if (derivation.running) return { status: "running", scope, commands: [], startedAt: derivation.startedAt, message: "The dependents' run prepares the code graphs of the commit it tests in the Prism server before it picks the dependents. Call verify_slice again with the same arguments to keep waiting for its result." };
+  const { derived, startedAt } = derivation;
+  const dependents = scopeDependents(record, scope, derived);
+  if (!dependents.length) return dependentsResult(await recordNoDependents({ root, initiative, scope, startedAt, derived }));
   const states = [];
-  for (const component of dependents) states.push({ component, item: await testCommandState(root, declaration, component) });
+  for (const dependent of dependents) {
+    const current = findComponent(checkout, dependent.identity);
+    const declaration = current ? checkout : derived.declaration;
+    const component = current ?? dependent;
+    states.push({ component, declaration, item: await testCommandState(root, declaration, component) });
+  }
   const unsettled = states.map(({ item }) => item).filter((item) => !["configured", "confirmed", "decided", "no-tests"].includes(item.state) || item.stale);
   if (unsettled.length) {
     const needed = unsettled.map((item) => ({ component: item.component, state: item.state, gate: item.gate, changedManifests: item.changedManifests, missing: item.missing }));
@@ -737,7 +852,7 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
   const pairs = [];
   const byKey = /* @__PURE__ */ new Map();
   const placed = [];
-  for (const { component, item } of states) {
+  for (const { component, declaration, item } of states) {
     if (item.state === "no-tests") {
       placed.push({ name: component.identity, pair: null, folder: item.folder });
       continue;
@@ -759,21 +874,21 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
   const keeping = keptSandbox(facts);
   const described = { state: facts.state, harness: facts.harness, source: facts.source };
   const asking = keeping.kept === null ? { ...described, kept: null, reason: keeping.reason } : null;
-  let allowed = { approved: true, declined: /* @__PURE__ */ new Set(), gateId: null };
+  let allowed = { approved: true, declined: /* @__PURE__ */ new Set(), gateId: null, allowedBy: /* @__PURE__ */ new Map() };
   if (keeping.kept === null && pairs.length) allowed = await dependentsApproval({ root, initiative, scope, pairs, approvalGate, chatApproval, dataDirectory, reason: keeping.reason, harness: facts.harness });
   if (!allowed.approved) {
     const commands = listed(allowed.pending, () => asking);
     if (allowed.status === "approval_unclear") return { status: "approval_unclear", gateId: allowed.gateId, scope, commands, note: allowed.note, message: "The user answered the approval question with a note and neither allowed nor declined the commands, so nothing ran. Read the note, then call verify_slice with dependents and without approvalGate to ask again." };
     const asked = commands.map((item) => `${item.command} in ${item.folder === "" ? "the project root" : `the folder ${item.folder}`} (${item.components.join(", ")})`).join("; ");
     const why = sandboxReasonText(keeping.reason, facts.harness);
-    if (reviewBrowserUnreachable()) return { status: "approval_needed", gateId: allowed.gateId, scope, commands, chatApproval: true, message: `${why} The user cannot open the review browser from this cloud session. Ask them in chat whether Prism may run each of these exact test commands in the folder named: ${asked}. When they allow all of them, call verify_slice again with dependents true, approvalGate ${allowed.gateId}, and chatApproval quoting their answer word for word.` };
-    return { status: "approval_needed", gateId: allowed.gateId, scope, commands, message: `${why} The user must allow the dependents' test commands in the review browser first. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with dependents true and approvalGate ${allowed.gateId}.` };
+    if (noReviewApp()) return { status: "approval_needed", gateId: allowed.gateId, scope, commands, chatApproval: true, message: `${why} No review app is reachable from this session. Ask the person in the conversation whether Prism may run each of these exact test commands in the folder named: ${asked}. Then call verify_slice again with dependents true, approvalGate ${allowed.gateId}, and chatApproval quoting their answer word for word; Prism keeps it as an agent's record of their words, and the commands then run only on this machine.` };
+    return { status: "approval_needed", gateId: allowed.gateId, scope, commands, message: `${why} The person must allow the dependents' test commands in a review app first, on this or any machine that shares the records; they then run only on this machine: ${asked}. Wait with wait_for_user_gate on ${allowed.gateId}, then call verify_slice again with dependents true and approvalGate ${allowed.gateId}.` };
   }
   const declined = allowed.declined;
   for (const pair of pairs) pair.sandbox = keeping.kept !== null ? { ...described, kept: keeping.kept } : declined.has(pair.key) ? asking : { ...described, kept: "approved" };
   const gate = allowed.gateId ?? approvalGate ?? null;
   const signature = `${pairs.map((pair) => `${pair.key}${declined.has(pair.key) ? "-" : "+"}`).join(",")}\0${keeping.kept}\0${placed.filter((item) => item.pair === null).map((item) => item.name).join(",")}`;
-  const start = (jobSignal, progress) => inWorkTree(root, () => dependentsExecution({ root, initiative, scope, config, pairs, placed, declined, dataDirectory, signal: jobSignal, onProgress: progress })).then((run) => {
+  const start = (jobSignal, progress) => inWorkTree(root, () => dependentsExecution({ root, initiative, scope, config, derived, pairs, placed, declined, allowedBy: allowed.allowedBy ?? /* @__PURE__ */ new Map(), dataDirectory, signal: jobSignal, onProgress: progress })).then((run) => {
     if (gate && declined.size) settledDependents.set(jobKey, { gate, run });
     return run;
   });
@@ -782,6 +897,46 @@ async function dependentsRun({ root, initiative, scope, approvalGate, chatApprov
 function dependentsWaited(waited, scope, signal) {
   if (waited.running) return { status: "running", scope, commands: waited.info.commands, startedAt: waited.startedAt, message: "The dependents' run continues in the Prism server. Call verify_slice again with the same arguments to keep waiting for its result." };
   return waited.finished.reason === "cancelled" && signal?.aborted ? { status: "cancelled", scope } : dependentsResult(waited.finished);
+}
+const derivations = /* @__PURE__ */ new Map();
+async function awaitDerivation(jobKey, root, commit, { runtime, graphWaitMs }, { signal, maxWaitMs }) {
+  let entry = derivations.get(jobKey);
+  if (!entry || entry.commit !== commit) {
+    const code = {
+      runtime: runtime ?? (await import("../repository-intelligence/native-semantic-runtime.mjs")).nativeSemanticRuntime,
+      waitMs: Number.isFinite(graphWaitMs) && graphWaitMs >= 0 ? graphWaitMs : graphWaitPeriod()
+    };
+    const started = { commit, startedAt: (/* @__PURE__ */ new Date()).toISOString(), promise: deriveDependencies({ root, commit, code }) };
+    started.promise.catch(() => {
+    });
+    derivations.set(jobKey, started);
+    entry = started;
+  }
+  let timer;
+  let abort;
+  const early = Number.isFinite(maxWaitMs) ? new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), maxWaitMs);
+  }) : new Promise(() => {
+  });
+  const aborted = new Promise((resolve) => {
+    abort = () => resolve(null);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+  const taken = () => {
+    if (derivations.get(jobKey) === entry) derivations.delete(jobKey);
+  };
+  try {
+    const derived = await Promise.race([entry.promise, early, aborted]);
+    if (derived === null) return { running: true, startedAt: entry.startedAt };
+    taken();
+    return { running: false, derived, startedAt: entry.startedAt };
+  } catch (error) {
+    taken();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
+  }
 }
 const settledDependents = /* @__PURE__ */ new Map();
 const workTreeRuns = /* @__PURE__ */ new Map();
@@ -796,7 +951,7 @@ function inWorkTree(root, action) {
   });
   return run;
 }
-async function dependentsExecution({ root, initiative, scope, config, pairs, placed, declined, dataDirectory, signal, onProgress }) {
+async function dependentsExecution({ root, initiative, scope, config, derived, pairs, placed, declined, allowedBy, dataDirectory, signal, onProgress }) {
   const startedAt = (/* @__PURE__ */ new Date()).toISOString();
   const started = Date.now();
   const id = `dependents-${String(started).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
@@ -805,7 +960,7 @@ async function dependentsExecution({ root, initiative, scope, config, pairs, pla
   const commands = [];
   const statusOf = /* @__PURE__ */ new Map();
   for (const [index, pair] of pairs.entries()) {
-    const entry2 = { command: pair.command, folder: pair.folder, components: [...pair.components], testCommand: pair.testCommand, sandbox: pair.sandbox };
+    const entry2 = { command: pair.command, folder: pair.folder, components: [...pair.components], testCommand: pair.testCommand, sandbox: pair.sandbox, allowedBy: declined.has(pair.key) ? null : allowedBy.get(pair.key) ?? null };
     if (declined.has(pair.key)) {
       statusOf.set(pair.key, "declined");
       commands.push({ ...entry2, status: "declined" });
@@ -827,20 +982,35 @@ async function dependentsExecution({ root, initiative, scope, config, pairs, pla
   const components = placed.map(({ name, pair, folder }) => pair === null ? { name, folder, command: null, status: "no_tests" } : { name, folder: pair.folder, command: pair.command, status: statusOf.get(pair.key) });
   const reason = cancelled ? "cancelled" : after !== before ? "tracked_files_changed" : null;
   const blocked = components.filter((item) => item.status !== "no_tests" && (reason !== null || item.status !== "passed")).map((item) => item.name);
-  const entry = { kind: "dependents", scope, startedAt, finishedAt: (/* @__PURE__ */ new Date()).toISOString(), durationMs: Date.now() - started, passed: blocked.length === 0, ...reason ? { reason } : {}, components, blocked, commands: commands.map(({ log, ...rest }) => rest), tree: before, ...after !== before ? { treeAfter: after } : {} };
+  const entry = { kind: "dependents", scope, startedAt, finishedAt: (/* @__PURE__ */ new Date()).toISOString(), durationMs: Date.now() - started, passed: blocked.length === 0, ...reason ? { reason } : {}, components, blocked, commands: commands.map(({ log, ...rest }) => rest), ...derivedFields(derived), tree: before, ...after !== before ? { treeAfter: after } : {} };
   entry.checkout = await checkoutOf(root, config, before).catch(() => null);
   const stored = await appendRecord(root, { kind: "runs", initiative, slice: scope }, id, entry);
   return { id, path: stored.path, ...entry, commands };
+}
+const derivedFields = (derived) => ({ commit: derived.commit, dependencies: derived.dependencies, skipped: derived.skipped, unreadCode: derived.unreadCode, droppedRuntime: derived.droppedRuntime });
+async function recordNoDependents({ root, initiative, scope, startedAt, derived }) {
+  const started = Date.parse(startedAt);
+  const id = `dependents-${String(started).padStart(15, "0")}-${randomBytes(3).toString("hex")}`;
+  const entry = { kind: "dependents", scope, startedAt, finishedAt: (/* @__PURE__ */ new Date()).toISOString(), durationMs: Date.now() - started, passed: true, components: [], blocked: [], commands: [], noDependents: true, ...derivedFields(derived) };
+  const stored = await appendRecord(root, { kind: "runs", initiative, slice: scope }, id, entry);
+  return { id, path: stored.path, ...entry };
 }
 const DEPENDENTS_REASONS = {
   cancelled: "The dependents' run was cancelled, so every dependent is blocked until a later run passes.",
   tracked_files_changed: "The dependents' test commands changed project files while they ran, so the run does not identify one tested state and every dependent is blocked. Run the dependents again."
 };
 const ASK_AGAIN = "The user declined some of these commands, so calling with the same approvalGate returns this run again; call verify_slice with dependents and without approvalGate to ask and run again.";
+function unreadSentence(unreadCode) {
+  if (!unreadCode?.length) return "";
+  return ` Prism could not read the code of ${unreadCode.map((item) => `${item.component} (${item.reason.replace(/\.$/, "")})`).join(", ")}, so the dependencies its imports would give are left out; the run used the dependencies it derived from everything else.`;
+}
 function dependentsResult(run) {
-  const base = DEPENDENTS_REASONS[run.reason] ?? (run.passed ? `Every dependent of ${run.scope} passed.` : `The scope ${run.scope} is blocked by ${run.blocked.join(", ")}: a dependent whose tests failed or were declined blocks shipping until a later dependents' run passes.`);
+  const derived = { commit: run.commit, dependencies: run.dependencies, skipped: run.skipped, unreadCode: run.unreadCode, droppedRuntime: run.droppedRuntime };
+  const unread = unreadSentence(run.unreadCode);
+  if (run.noDependents) return { status: "no_dependents", scope: run.scope, components: [], message: `No component of this repository depends on the components of ${run.scope} at ${run.commit}, so nothing ran; the run is recorded as passed.${unread}`, run: run.path, ...derived, kind: "dependents" };
+  const base = `${DEPENDENTS_REASONS[run.reason] ?? (run.passed ? `Every dependent of ${run.scope} passed.` : `The scope ${run.scope} is blocked by ${run.blocked.join(", ")}: a dependent whose tests failed or were declined blocks shipping until a later dependents' run passes.`)}${unread}`;
   const message = run.commands.some((item) => item.status === "declined") ? `${base} ${ASK_AGAIN}` : base;
-  return { status: run.passed ? "passed" : "failed", scope: run.scope, ...run.reason ? { reason: run.reason } : {}, message, components: run.components, blocked: run.blocked, commands: run.commands, durationMs: run.durationMs, run: run.path, ...run.checkout ? { code: run.checkout } : {}, kind: "dependents" };
+  return { status: run.passed ? "passed" : "failed", scope: run.scope, ...run.reason ? { reason: run.reason } : {}, message, components: run.components, blocked: run.blocked, commands: run.commands, durationMs: run.durationMs, run: run.path, ...run.checkout ? { code: run.checkout } : {}, ...derived, kind: "dependents" };
 }
 const FAILING_PATTERNS = [
   /^test (\S+) \.\.\. FAILED$/,
@@ -872,8 +1042,8 @@ function verificationBrief(value) {
   if (!["passed", "failed"].includes(value.status)) return value;
   if (value.kind === "dependents") {
     let tails = 0;
-    const commands = value.commands.map(({ command, folder, components, testCommand, sandbox, status, reason, log, outputTail }) => ({ command, folder, components, ...testCommand ? { testCommand } : {}, ...sandbox ? { sandbox } : {}, status, ...reason ? { reason } : {}, ...log ? { log } : {}, ...status === "failed" && outputTail && tails++ < DEPENDENT_TAILS ? { outputTail: tail(outputTail, BRIEF_TAIL_CHARS) } : {} }));
-    return { status: value.status, scope: value.scope, ...value.reason ? { reason: value.reason } : {}, message: value.message, components: value.components, blocked: value.blocked, commands, durationMs: value.durationMs, run: value.run, ...value.code ? { code: value.code } : {} };
+    const commands = value.commands.map(({ command, folder, components, testCommand, sandbox, status, reason, log, outputTail, allowedBy }) => ({ command, folder, components, ...testCommand ? { testCommand } : {}, ...sandbox ? { sandbox } : {}, status, ...allowedBy !== void 0 ? { allowedBy } : {}, ...reason ? { reason } : {}, ...log ? { log } : {}, ...status === "failed" && outputTail && tails++ < DEPENDENT_TAILS ? { outputTail: tail(outputTail, BRIEF_TAIL_CHARS) } : {} }));
+    return { status: value.status, scope: value.scope, ...value.reason ? { reason: value.reason } : {}, message: value.message, components: value.components, blocked: value.blocked, commands, durationMs: value.durationMs, run: value.run, ...value.code ? { code: value.code } : {}, commit: value.commit, dependencies: value.dependencies, skipped: value.skipped, unreadCode: value.unreadCode, droppedRuntime: value.droppedRuntime };
   }
   const failing = value.status !== "failed" ? [] : value.failing ?? failingTests(value.outputTail);
   const failingCount = value.failingCount ?? failing.length;
@@ -888,6 +1058,8 @@ function verificationBrief(value) {
     ...value.folder !== void 0 ? { folder: value.folder } : {},
     ...value.testCommand ? { testCommand: value.testCommand } : {},
     ...value.sandbox ? { sandbox: value.sandbox } : {},
+    // The resolution that allowed the command to run outside a harness's sandbox, or null where no ask applied.
+    ...value.allowedBy !== void 0 ? { allowedBy: value.allowedBy } : {},
     ...value.boundary ? { boundary: value.boundary } : {},
     ...failing.length ? { failing: failing.slice(0, MAX_FAILING_NAMES), failingCount } : {},
     ...frozen,
@@ -911,6 +1083,8 @@ function cancelVerifications() {
   for (const job of jobs.values()) job.controller.abort();
 }
 export {
+  CHAT_ELSEWHERE,
+  ONLY_REVIEW_APP,
   TEST_COMMAND_PLACEHOLDER,
   VERIFY_SLICE_SCHEMA,
   VerificationError,
@@ -924,7 +1098,6 @@ export {
   publicRemote,
   reportContractDefects,
   repositoryOf,
-  reviewBrowserUnreachable,
   runningVerifications,
   verificationBrief,
   verifySlice

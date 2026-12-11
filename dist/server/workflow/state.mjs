@@ -12,12 +12,14 @@ import { revisionMismatch } from "./revision.mjs";
 import { refuseShipped } from "./shipped-history.mjs";
 import { initiativeDirectory, readWorkflowConfig } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { writeGateAnswer } from "./gate-answers.mjs";
 import { HOSTS } from "../session/launch-hosts.mjs";
 import { isAcpHost } from "../session/acp-agents.mjs";
 import { NAME_RULE_MESSAGES, RUN_KINDS, validEffort, validModel, validProvider } from "../session/run-options.mjs";
+import { reviewAppReach } from "../session/review-app-reach.mjs";
+import { agentRecorder, askingKey, gateKindOf, hasRecordedResolution, hasResolutionRecord, KIND_ACCEPTS, readResolutionRecord, recordResolution, undoResolution, refusedResolutionField, RESOLUTION_REFUSED_MESSAGE, resolutionsOf, reviewAppResolution, unreadableResolutionRecord, workItemGates } from "./gate-resolutions.mjs";
+import { agentAutonomyEntry, appendAutonomyEntry, readAutonomyEntries, settingResolutionOf, undoAutonomyEntry } from "./setting-resolutions.mjs";
 const SCHEMA_VERSION = 1;
-const TOP_LEVEL_KEYS = /* @__PURE__ */ new Set(["schemaVersion", "settings", "active", "pending", "next", "evidence", "closed", "history", "personSettings"]);
+const TOP_LEVEL_KEYS = /* @__PURE__ */ new Set(["schemaVersion", "settings", "active", "pending", "next", "evidence", "closed", "history", "personSettings", "takeClosings"]);
 const REGISTRY_KEYS = /* @__PURE__ */ new Set(["history", "personSettings"]);
 const INITIATIVE_SETTINGS = Object.freeze(["host", "autonomy", "commit", "push", "continuation", "review", "models"]);
 const SETTING_KEYS = new Set(INITIATIVE_SETTINGS);
@@ -80,7 +82,9 @@ const ACTIVE_KEYS = /* @__PURE__ */ new Set(["slice", "activity", "label", "work
 const GATE_KINDS = /* @__PURE__ */ new Set(["visual-review", "correctness", "decision", "assistance"]);
 const GATE_KEYS = /* @__PURE__ */ new Set(["id", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "askedAt", "standing", "answer"]);
 const ASK_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended"];
-const DECIDE_KEYS = ["op", "slice", "question", "context", "artifacts", "options", "recommended", "choice", "reason"];
+const DECIDE_KEYS = ["op", "kind", "slice", "question", "context", "artifacts", "options", "recommended", "choice", "reason"];
+const POLICY_COVERS = { conservative: /* @__PURE__ */ new Set(), broad: /* @__PURE__ */ new Set(["visual-review"]), full: /* @__PURE__ */ new Set(["decision", "visual-review"]) };
+const POLICY_KINDS = /* @__PURE__ */ new Set(["decision", "visual-review"]);
 const OPTION_KEYS = /* @__PURE__ */ new Set(["id", "label", "consequence"]);
 const RECOMMENDED_KEYS = /* @__PURE__ */ new Set(["option", "reason"]);
 const CONTEXT_LIMIT = 8e3;
@@ -96,6 +100,7 @@ const AUTHOR_KEYS = /* @__PURE__ */ new Set(["name", "email", "checkout"]);
 const HISTORY_LIMIT = 200;
 const CLOSED_LIMIT = 20;
 const REASON_LIMIT = 1e3;
+const QUOTE_LIMIT = 800;
 const REVIEW_CHOICES = /* @__PURE__ */ new Set(["approve", "request-changes"]);
 const STATE_MAX_BYTES = 1024 * 1024;
 const SETTING_VALUES = {
@@ -190,7 +195,8 @@ function normalizeState(raw) {
     evidence: raw.evidence ?? [],
     ...raw.closed === void 0 ? {} : { closed: raw.closed },
     ...raw.history === void 0 ? {} : { history: raw.history },
-    ...raw.personSettings === void 0 ? {} : { personSettings: raw.personSettings }
+    ...raw.personSettings === void 0 ? {} : { personSettings: raw.personSettings },
+    ...raw.takeClosings === void 0 ? {} : { takeClosings: raw.takeClosings }
   };
   for (const [key, value] of Object.entries(raw)) {
     if (!TOP_LEVEL_KEYS.has(key)) {
@@ -542,6 +548,8 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
   const opened = [];
   const closed = [];
   const superseded = [];
+  const decided = /* @__PURE__ */ new Map();
+  const quoted = /* @__PURE__ */ new Map();
   operations.forEach((operation, index) => {
     if (!isRecord(operation)) {
       throw error("invalid_changes", `gateOperations[${index}] must be an object.`);
@@ -584,9 +592,11 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
       next.push(gate);
       opened.push({ id: gate.id, kind: gate.kind, slice: gate.slice ?? null });
     } else if (operation.op === "decide") {
-      closed.push(decidedGate(operation, index, autonomy, prism));
+      const { gate, choice } = decidedGate(operation, index, autonomy, prism);
+      decided.set(gate.id, choice);
+      closed.push(gate);
     } else if (operation.op === "resolve") {
-      const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice"].includes(key));
+      const unknown = Object.keys(operation).filter((key) => !["op", "id", "reason", "choice", "quote"].includes(key));
       if (unknown.length) {
         throw error("invalid_changes", `gateOperations[${index}] has unsupported fields: ${unknown.join(", ")}.`);
       }
@@ -594,12 +604,25 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
       if (position === -1) {
         throw error("unknown_gate", `No pending user gate has the id ${operation.id}.`);
       }
-      const reason = typeof operation.reason === "string" ? operation.reason.trim() : "";
+      const quote = typeof operation.quote === "string" ? operation.quote.trim() : "";
+      if (operation.quote !== void 0 && (!quote || quote.length > QUOTE_LIMIT)) {
+        throw error("invalid_changes", `gateOperations[${index}].quote must be the person's words of 1 to ${QUOTE_LIMIT} characters.`);
+      }
+      if (quote && operation.reason !== void 0) {
+        throw error("invalid_changes", `gateOperations[${index}] gives both a quote and a reason; a quoted answer closes the gate with the person's words as its reason, so give only the quote.`);
+      }
+      if (quote && next[position].answer) {
+        throw error("gate_answered", `The gate ${operation.id} already has the person's answer from a review app, so a quoted answer cannot resolve it; resolve it without a quote to act on that answer.`);
+      }
+      const reason = quote ? `The person answered in the conversation, as the agent quoted: "${quote}"` : typeof operation.reason === "string" ? operation.reason.trim() : "";
       if (operation.reason !== void 0 && (!reason || reason.length > REASON_LIMIT)) {
         throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
       }
+      if (reason === TAKEN_REASON) {
+        throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
+      }
       if (!next[position].answer && !reason) {
-        throw error("invalid_changes", `gateOperations[${index}] resolves the unanswered gate ${operation.id}; give a reason, such as the user's answer in the conversation or why the question no longer applies.`);
+        throw error("invalid_changes", `gateOperations[${index}] resolves the unanswered gate ${operation.id}; give the person's words from the conversation as quote, or a reason why the question no longer applies.`);
       }
       if (operation.choice !== void 0 && (next[position].kind !== "decision" || !(next[position].options ?? []).some((option) => option?.id === operation.choice))) {
         throw error("invalid_changes", `gateOperations[${index}].choice must be the id of one of the options of the decision gate ${operation.id}.`);
@@ -607,17 +630,26 @@ function applyGateOperations(pending, operations, standing = null, autonomy = "c
       if (operation.choice !== void 0 && conflictingChoice(next[position].answer, operation.choice)) {
         throw error("invalid_changes", `gateOperations[${index}].choice ${operation.choice} differs from the option ${next[position].answer.choice} that the user chose for the gate ${operation.id} in the review browser.`);
       }
+      if (operation.choice !== void 0 && !next[position].answer && !quote) {
+        throw error("quote_required", `gateOperations[${index}] gives the unanswered gate ${operation.id} a choice without the person's words; record the person's answer from the conversation with quote, which Prism takes only where no review app is reachable, or let the person answer in the review app.`);
+      }
+      if (quote) quoted.set(next[position].id, quote);
       closed.push(closedGate(next[position], reason, operation.choice));
       next.splice(position, 1);
     } else {
       throw error("invalid_changes", `gateOperations[${index}].op must be ask, decide, or resolve.`);
     }
   });
-  return { pending: next, opened, closed, superseded: superseded.sort() };
+  return { pending: next, opened, closed, superseded: superseded.sort(), decided, quoted };
 }
 function decidedGate(operation, index, autonomy, prism = false) {
-  if (autonomy !== "full" && !(prism && autonomy === "broad")) {
-    throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
+  const kind = operation.kind ?? "decision";
+  if (!POLICY_KINDS.has(kind)) {
+    throw error("policy_not_covering", `gateOperations[${index}] decides a ${kind} gate by itself, which no autonomy covers; autonomy settles only decision and visual-review gates, so ask the person with an ask operation.`, { kind });
+  }
+  if (!POLICY_COVERS[autonomy]?.has(kind) && !(prism && autonomy === "broad" && kind === "decision")) {
+    if (kind === "decision") throw error("autonomy_not_full", `gateOperations[${index}] decides by itself, which only full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`);
+    throw error("policy_not_in_force", `gateOperations[${index}] accepts a design by itself, which only broad or full autonomy allows; the effective autonomy is ${autonomy}, so ask the person with an ask operation.`, { autonomy });
   }
   const unknown = Object.keys(operation).filter((key) => !DECIDE_KEYS.includes(key));
   if (unknown.length) {
@@ -625,7 +657,7 @@ function decidedGate(operation, index, autonomy, prism = false) {
   }
   const gate = {
     id: `gate-${randomBytes(6).toString("hex")}`,
-    kind: "decision",
+    kind,
     ...operation.slice === void 0 ? {} : { slice: operation.slice },
     question: operation.question,
     ...operation.context === void 0 ? {} : { context: operation.context },
@@ -643,14 +675,28 @@ function decidedGate(operation, index, autonomy, prism = false) {
   if (errors.length) {
     throw error("invalid_changes", `The decision is invalid: ${errors.join("; ")}.`, { errors });
   }
-  if (typeof operation.choice !== "string" || !(gate.options ?? []).some((option) => option?.id === operation.choice)) {
-    throw error("invalid_changes", `gateOperations[${index}].choice must be the id of one of the decision's options.`);
-  }
   if (!boundedText(operation.reason, REASON_LIMIT)) {
     throw error("invalid_changes", `gateOperations[${index}].reason must be a non-empty reason of at most ${REASON_LIMIT} characters.`);
   }
-  return { ...gate, closedAt: gate.askedAt, reason: operation.reason.trim(), choice: operation.choice };
+  if (operation.reason.trim() === TAKEN_REASON) {
+    throw error("invalid_changes", `gateOperations[${index}].reason is the reason Prism records when a session takes an answer; give your own reason.`);
+  }
+  if (kind === "visual-review") {
+    if (typeof operation.slice !== "string") {
+      throw error("invalid_changes", `gateOperations[${index}] accepts a design, so it names the slice whose design it accepts.`);
+    }
+    if (operation.choice !== "approve") {
+      throw error("invalid_changes", `gateOperations[${index}].choice must be approve: autonomy only accepts a design, and a design that needs changes waits for the person.`);
+    }
+    const value = autonomy === "full" ? "Full" : "Broad";
+    return { gate: { ...gate, closedAt: gate.askedAt, reason: `${value} autonomy accepted this design without asking.` }, choice: "approve" };
+  }
+  if (typeof operation.choice !== "string" || !(gate.options ?? []).some((option) => option?.id === operation.choice)) {
+    throw error("invalid_changes", `gateOperations[${index}].choice must be the id of one of the decision's options.`);
+  }
+  return { gate: { ...gate, closedAt: gate.askedAt, reason: operation.reason.trim(), choice: operation.choice }, choice: operation.choice };
 }
+const IDENTITY_KEYS = ["askedAt", "kind"];
 function assertAnsweredGatesUnchanged(before, after, opened) {
   const previous = new Map(before.filter(isRecord).map((gate) => [gate.id, gate]));
   const asked = new Set(opened.map((gate) => gate.id));
@@ -662,6 +708,10 @@ function assertAnsweredGatesUnchanged(before, after, opened) {
     }
     if (earlier?.answer !== void 0 && canonicalJson(earlier) !== canonicalJson(gate)) {
       throw error("invalid_changes", `The user gate ${gate.id} has an answer, so it stays as the person was shown it: drop it from pending to close it, or ask a new question with a gateOperations ask.`);
+    }
+    const moved = earlier ? IDENTITY_KEYS.find((key) => canonicalJson(earlier[key] ?? null) !== canonicalJson(gate[key] ?? null)) : void 0;
+    if (moved) {
+      throw error("invalid_changes", `The user gate ${gate.id} keeps the ${moved} that its ask recorded, since Prism reads how it ended by it; ask a new question with a gateOperations ask, which gives it a new id and time.`, { gate: gate.id, field: moved });
     }
     if (canonicalJson(gate.standing ?? null) !== canonicalJson(earlier?.standing ?? null)) {
       throw error("invalid_changes", `The user gate ${gate.id} would record what the initiative stood at, which only Prism records when a gateOperations ask opens a correctness gate.`);
@@ -755,6 +805,9 @@ function validateStateValue(raw) {
   if (raw.personSettings !== void 0) {
     validatePersonSettings(raw.personSettings, errors);
   }
+  if (raw.takeClosings !== void 0 && !wellFormedTakeClosings(raw.takeClosings)) {
+    addWarning(warnings, "takeClosings", `must be { from, state } with at most ${TAKE_CLOSINGS_LIMIT} state revisions and the state's content hash, and is ignored`);
+  }
   for (const key of ["next", "evidence"]) {
     if (raw[key] !== void 0) {
       validateStringArray(raw[key], key, errors);
@@ -775,12 +828,20 @@ function validateChanges(changes) {
     if (REGISTRY_KEYS.has(key)) {
       throw error("invalid_changes", `The state field ${key} records the person's changes in the review app, so only the review app's actions write it.`);
     }
-    if (!TOP_LEVEL_KEYS.has(key) && key !== "activeOperations" && key !== "gateOperations" || key === "schemaVersion" || key === "closed") {
+    if (!TOP_LEVEL_KEYS.has(key) && key !== "activeOperations" && key !== "gateOperations" && key !== "settingQuote" || key === "schemaVersion" || key === "closed" || key === "takeClosings") {
       throw error("invalid_changes", `The state field ${key} cannot be changed through this capability.`);
     }
   }
   if (changes.settings !== void 0 && !isRecord(changes.settings)) {
     throw error("invalid_changes", "The changes.settings field must be an object.");
+  }
+  const carried = [...Array.isArray(changes.gateOperations) ? changes.gateOperations : [], changes.settings].map(refusedResolutionField).find((field) => field !== null);
+  if (carried) throw error("resolution_refused", RESOLUTION_REFUSED_MESSAGE, { field: carried });
+  if (changes.settingQuote !== void 0) {
+    const quote = settingQuoteOf(changes);
+    if (quote === null || quote.length > QUOTE_LIMIT) throw error("invalid_changes", `The changes.settingQuote field must be the person's words of 1 to ${QUOTE_LIMIT} characters.`);
+    if (!isRecord(changes.settings) || !Object.hasOwn(changes.settings, "autonomy")) throw error("invalid_changes", "The changes.settingQuote field quotes the person's words that set autonomy, so it comes with changes.settings.autonomy.");
+    assertReviewAppUnreachable();
   }
   for (const key of ["active", "pending", "next", "evidence", "gateOperations"]) {
     if (changes[key] !== void 0 && !Array.isArray(changes[key])) {
@@ -841,7 +902,7 @@ function publicStateResult(resolved, loaded) {
     initiative: resolved.initiative,
     exists: loaded.exists,
     revision: loaded.revision,
-    state: loaded.state,
+    state: isRecord(loaded.state) ? withoutTakeClosings(loaded.state) : loaded.state,
     valid: loaded.valid,
     errors: loaded.errors,
     warnings: loaded.warnings
@@ -883,7 +944,7 @@ function fitState(state, keep = null) {
   return { state: fitted, contents: serialize(fitted) };
 }
 function stateContents(state, keep = null) {
-  const fitted = fitState(state, keep);
+  const fitted = fitState(withoutTakeClosings(state), keep);
   if (fitted === null) throw error("artifact_too_large", "The coordination state exceeds 1 MiB with its history and closed gates dropped and was not written.");
   return fitted.contents;
 }
@@ -972,7 +1033,7 @@ function mergeCoordinationState(versions) {
   try {
     const parsed = parseVersions(versions, defaultState);
     if (Object.values(parsed).some((state) => !isRecord(state))) throw new MergeConflict("A version of the coordination state is not a JSON object.");
-    const [base, local, upstream] = [parsed.base, parsed.local, parsed.upstream].map(normalizeState);
+    const [base, local, upstream] = [parsed.base, parsed.local, parsed.upstream].map(normalizeState).map((state) => isRecord(state) ? withoutTakeClosings(state) : state);
     for (const state of [base, local, upstream]) {
       if (!isRecord(state.settings) || state.personSettings !== void 0 && !isRecord(state.personSettings)) throw new MergeConflict("A version of the coordination state has malformed settings.");
       for (const key of ["active", "pending", "evidence", "closed", "history"]) {
@@ -1037,6 +1098,10 @@ async function updateCoordinationState({ projectRoot, initiative, expectedRevisi
     await refuseShipped(projectRoot, initiative);
     return applyStateChange(resolved, expectedRevision, changes, standing, prism);
   }, error, { renew: Boolean(changes.activeOperations?.length) }));
+  if (Array.isArray(result.alreadyClosed)) {
+    const { takenOf } = await import("./gate-takes.mjs");
+    result.alreadyClosed = await Promise.all(result.alreadyClosed.map(async ({ id, answer, closedAt }) => ({ id, answer, taken: await takenOf(projectRoot, { initiative, gate: id }, { closedAt, reason: TAKEN_REASON }) })));
+  }
   await markLaunchedGates(projectRoot, initiative, result.openedGates);
   const opened = (Array.isArray(result.openedGates) ? result.openedGates : []).map((gate) => gate?.id).filter((id) => typeof id === "string");
   if (opened.length) {
@@ -1057,9 +1122,50 @@ function resolvesGatesOnly(changes) {
   const keys = Object.keys(changes ?? {});
   return keys.length === 1 && keys[0] === "gateOperations" && changes.gateOperations.length > 0 && changes.gateOperations.every((operation) => operation?.op === "resolve");
 }
+const TAKEN_REASON = "Prism closed this question when a session took its answer.";
+function takenResolves(before, changes) {
+  const operations = Array.isArray(changes?.gateOperations) ? changes.gateOperations : [];
+  const pending = Array.isArray(changes?.pending) ? changes.pending : before.pending ?? [];
+  const closed = Array.isArray(before.closed) ? before.closed : [];
+  return operations.filter((operation) => isRecord(operation) && operation.op === "resolve" && typeof operation.id === "string" && !pending.some((gate) => isRecord(gate) && gate.id === operation.id) && closed.findLast((gate) => isRecord(gate) && gate.id === operation.id)?.reason === TAKEN_REASON);
+}
+const TAKE_CLOSINGS_LIMIT = 20;
+const REVISION = /^[0-9a-f]{64}$/;
+function wellFormedTakeClosings(value) {
+  return isRecord(value) && Object.keys(value).every((key) => key === "from" || key === "state") && Array.isArray(value.from) && value.from.length <= TAKE_CLOSINGS_LIMIT && value.from.every((item) => typeof item === "string" && REVISION.test(item)) && typeof value.state === "string" && REVISION.test(value.state);
+}
+function withoutTakeClosings(state) {
+  if (!Object.hasOwn(state, "takeClosings")) return state;
+  const { takeClosings: _closings, ...rest } = state;
+  return rest;
+}
+const takeContentOf = (state) => revisionOf(canonicalJson(withoutTakeClosings(state)));
+function takeClosingsOf(loaded) {
+  if (!loaded.exists || !loaded.valid || !isRecord(loaded.state)) return [];
+  const record = loaded.state.takeClosings;
+  if (!wellFormedTakeClosings(record) || takeContentOf(loaded.state) !== record.state) return [];
+  return record.from;
+}
 async function applyStateChange(resolved, expectedRevision, changes, standing = null, prism = false) {
   const current = await loadState(resolved.path);
-  if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes))) {
+  const taken = current.exists && current.valid ? takenResolves(current.state, changes) : [];
+  if (taken.length) {
+    const closed = current.state.closed ?? [];
+    const alreadyClosed = [...new Set(taken.map((operation) => operation.id))].map((id) => {
+      const gate = closed.findLast((item) => isRecord(item) && item.id === id);
+      return { id, answer: isRecord(gate.answer) ? { choice: gate.answer.choice ?? null, note: gate.answer.note ?? null, answeredAt: gate.answer.answeredAt ?? null } : null, closedAt: gate.closedAt };
+    });
+    const rest = changes.gateOperations.filter((operation) => !taken.includes(operation));
+    const others = { ...changes, gateOperations: rest };
+    if (!rest.length) delete others.gateOperations;
+    if (!Object.keys(others).length) {
+      return { ...publicStateResult(resolved, current), created: false, changedFields: [], previousRevision: current.revision, completions: [], openedGates: [], resolutions: {}, alreadyClosed };
+    }
+    const result = await applyStateChange(resolved, expectedRevision, others, standing, prism);
+    return { ...result, alreadyClosed };
+  }
+  const pastTakes = changes.pending === void 0 && typeof expectedRevision === "string" && takeClosingsOf(current).includes(expectedRevision);
+  if (current.revision !== expectedRevision && !(current.exists && resolvesGatesOnly(changes)) && !pastTakes) {
     throw error(expectedRevision === "null" ? "invalid_revision" : "revision_conflict", revisionMismatch("coordination state", expectedRevision, current.revision), { current: publicStateResult(resolved, current) });
   }
   if (current.exists && !current.valid) {
@@ -1088,11 +1194,29 @@ async function applyStateChange(resolved, expectedRevision, changes, standing = 
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The proposed state is invalid and was not written.", { errors: validation.errors, warnings: validation.warnings });
     }
+    await refuseReusedGateIds(resolved.root, resolved.initiative, before, changes.pending, gateResult);
+    const ended = [...dropped, ...gateResult.closed];
+    const ending = await endingResolutions(resolved.root, resolved.initiative, ended, gateResult.decided, effectiveSettings(before).autonomy, before, gateResult.quoted);
     const contents = stateContents(candidate);
-    if (!current.exists || contents !== current.contents) {
-      await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, contents);
-    }
+    const autonomyChanged = requested !== null && Object.hasOwn(requested.settings, "autonomy") && requested.settings.autonomy !== (before.settings ?? {}).autonomy;
+    const recordedBy = autonomyChanged ? await agentRecorder(resolved.root) : null;
+    await ending.recordThen(async () => {
+      let entry = null;
+      try {
+        entry = autonomyChanged ? await appendAutonomyEntry(resolved.root, resolved.initiative, agentAutonomyEntry(requested.settings.autonomy, { quote: settingQuoteOf(changes), recordedBy })).catch((caught) => {
+          throw error("setting_not_recorded", `Prism could not record who set autonomy, so the update was not written and autonomy stays as it was: ${caught?.message ?? caught}`);
+        }) : null;
+        if (!current.exists || contents !== current.contents) {
+          await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, contents);
+        }
+      } catch (caught) {
+        if (entry) await undoAutonomyEntry(resolved.root, resolved.initiative, entry).catch(() => {
+        });
+        throw caught;
+      }
+    });
     const updated = await loadState(resolved.path);
+    const resolutions = ended.length ? await resolutionsOf(resolved.root, resolved.initiative, ended, updated.state) : {};
     return {
       ...publicStateResult(resolved, updated),
       created: !current.exists,
@@ -1101,9 +1225,140 @@ async function applyStateChange(resolved, expectedRevision, changes, standing = 
       completions: activeResult.completions,
       openedGates: gateResult.opened,
       ...gateResult.superseded.length ? { supersededGates: gateResult.superseded } : {},
-      ...requested?.kept.length ? { keptSettings: requested.kept } : {}
+      ...requested?.kept.length ? { keptSettings: requested.kept } : {},
+      resolutions
     };
   });
+}
+async function refuseReusedGateIds(projectRoot, initiative, before, replacement, gateResult) {
+  const earlier = new Set((before.pending ?? []).filter(isRecord).map((gate) => gate.id));
+  const introduced = (list) => (Array.isArray(list) ? list : []).filter((gate) => isRecord(gate) && typeof gate.id === "string" && !earlier.has(gate.id)).map((gate) => gate.id);
+  const added = [.../* @__PURE__ */ new Set([...introduced(replacement), ...introduced(gateResult.pending), ...gateResult.decided.keys()])];
+  if (!added.length) return;
+  const closed = new Set((before.closed ?? []).filter(isRecord).map((gate) => gate.id));
+  const targets = new Set((before.history ?? []).filter(isRecord).map((entry) => entry.target));
+  for (const id of added) {
+    if (closed.has(id) || targets.has(`gate:${initiative}/${id}`) || await hasRecordedResolution(projectRoot, { initiative, gate: id })) {
+      throw error("invalid_changes", `The gate id ${id} belongs to a question that already ended, and Prism keeps its resolution by that id, so a new gate cannot take it; ask the new question with a gateOperations ask, which gives it a new id.`, { gate: id });
+    }
+  }
+}
+async function endingResolutions(projectRoot, initiative, ended, decided, autonomy, state, quoted = /* @__PURE__ */ new Map(), { sandboxQuote = false } = {}) {
+  if (!ended.length) return { recordThen: async (write) => {
+    await write();
+  } };
+  const [workItems, recordedBy, autonomyEntries] = await Promise.all([workItemGates(projectRoot, initiative), agentRecorder(projectRoot), readAutonomyEntries(projectRoot, initiative)]);
+  const setting = settingResolutionOf(state, autonomyEntries)?.id ?? null;
+  const writes = [];
+  for (const gate of ended) {
+    if (!isRecord(gate) || gate.answer) continue;
+    const key = askingKey(initiative, gate);
+    const unreadable = await unreadableResolutionRecord(projectRoot, key);
+    if (unreadable) {
+      const which = unreadable === "newer" ? "a resolution record of this asking from a newer release of Prism, which a store sync may have brought and which may hold the person's answer" : "a damaged resolution record of this asking, which no release of Prism can read and which may have held the person's answer";
+      const remedy = unreadable === "newer" ? "; updating Prism to the release that wrote the record lets this one read it" : "";
+      throw error("invalid_changes", `The gate ${gate.id} has ${which}, so an agent cannot close it. The person ends it by answering or withdrawing the question in a review app, which wait_for_user_gate waits for${remedy}.`, { gate: gate.id });
+    }
+    const record = await readResolutionRecord(projectRoot, key);
+    if (hasResolutionRecord(record) && record.resolver !== "agent") {
+      throw error("invalid_changes", `The gate ${gate.id} already has a ${record.resolver} resolution of this asking, which a store sync may have brought before the gate's answer, so an agent cannot close it without an answer; read the gate's resolution with get_coordination_state, or ask the question again with a gateOperations ask, which gives it a new id.`, { gate: gate.id });
+    }
+    const kind = gateKindOf(gate, { workItems, record });
+    const quote = quoted.get(gate.id);
+    const resolver = decided.has(gate.id) ? "policy" : quote !== void 0 ? "quoted-answer" : "agent";
+    if (resolver === "quoted-answer" && kind === "sandbox-exit" && !sandboxQuote) refuseSandboxQuote(gate.id);
+    assertAccepted(gate.id, kind, resolver);
+    if (resolver === "quoted-answer") assertReviewAppUnreachable();
+    const fields = resolver === "policy" ? { kind, outcome: "answered", choice: decided.get(gate.id) ?? null, resolver, evidence: { policy: "autonomy", value: autonomy, setting }, recordedBy, at: gate.closedAt } : resolver === "quoted-answer" ? { kind, outcome: "answered", choice: gate.choice ?? null, resolver, evidence: { quote }, recordedBy, at: gate.closedAt } : { kind, outcome: "closed", resolver, evidence: { reason: typeof gate.reason === "string" ? gate.reason : null }, recordedBy, at: gate.closedAt };
+    writes.push({ key, fields });
+  }
+  return {
+    recordThen: async (write) => {
+      const written = [];
+      try {
+        for (const { key, fields } of writes) {
+          let resolution;
+          try {
+            resolution = await recordResolution(projectRoot, key, fields, { strict: true });
+          } catch (caught) {
+            throw error("resolution_not_recorded", `Prism could not record how the gate ${key.gate} ended, so the update was not written and the gate stays as it was: ${caught?.message ?? caught}`, { gate: key.gate });
+          }
+          if (resolution) written.push({ key, resolution });
+        }
+        await write();
+      } catch (caught) {
+        for (const { key, resolution } of written.reverse()) await undoResolution(projectRoot, key, resolution).catch(() => {
+        });
+        throw caught;
+      }
+    }
+  };
+}
+const settingQuoteOf = (changes) => typeof changes?.settingQuote === "string" && changes.settingQuote.trim() ? changes.settingQuote.trim() : null;
+const QUOTE_REFUSED_MESSAGE = "This session can reach a review app, or Prism cannot tell whether it can, so the person answers this gate in a review app on this or any machine that shares the records; Prism takes a quote only where no review app is reachable.";
+function assertReviewAppUnreachable() {
+  const reviewApp = reviewAppReach();
+  if (reviewApp.reachable !== "unreachable") throw error("quote_refused", QUOTE_REFUSED_MESSAGE, { reviewApp });
+}
+function refuseSandboxQuote(gate) {
+  const accepts = [...KIND_ACCEPTS["sandbox-exit"]];
+  throw error("resolution_not_accepted", `The sandbox-exit gate ${gate} takes the person's quoted chat answer only through verify_slice with chatApproval, which checks it against the question this machine's verification asked, so a resolve with quote cannot resolve it.`, { gate, kind: "sandbox-exit", resolver: "quoted-answer", accepts });
+}
+async function answerSandboxAskInChat({ projectRoot, initiative, id, askedAt, quote, matches, choice, notCounted }) {
+  await refuseShipped(projectRoot, initiative);
+  const resolved = await resolveState(projectRoot, initiative);
+  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+    const current = await loadState(resolved.path);
+    if (!current.exists || !current.valid) return { counted: false };
+    const position = current.state.pending.findIndex((item) => isRecord(item) && item.id === id && item.askedAt === askedAt);
+    if (position === -1) return { counted: false };
+    const gate = current.state.pending[position];
+    const record = await readResolutionRecord(resolved.root, askingKey(initiative, gate));
+    if (gate.answer || hasResolutionRecord(record) && record.resolver === "review-app") {
+      throw error("gate_answered", `The person already answered the gate ${id} in a review app, so a quoted chat answer cannot answer it; call verify_slice with approvalGate ${id} and without chatApproval to act on that answer.`, { gate: id });
+    }
+    const counted = matches(gate);
+    const closedOne = counted ? closedGate(gate, `The person answered in the conversation, as the agent quoted: "${quote}"`, choice) : closedGate(gate, notCounted);
+    const pending = [...current.state.pending];
+    pending.splice(position, 1);
+    const closed = [...current.state.closed ?? [], closedOne].slice(-CLOSED_LIMIT);
+    const candidate = normalizeState({ ...current.state, pending, closed });
+    const validation = validateStateValue(candidate);
+    if (validation.errors.length > 0) throw error("invalid_state", "The state with the answered ask is invalid and was not written.", { errors: validation.errors });
+    const quoted = counted ? /* @__PURE__ */ new Map([[id, quote]]) : /* @__PURE__ */ new Map();
+    const ending = await endingResolutions(resolved.root, resolved.initiative, [closedOne], /* @__PURE__ */ new Map(), effectiveSettings(current.state).autonomy, current.state, quoted, { sandboxQuote: true });
+    await ending.recordThen(() => writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate)));
+    return { counted };
+  }, error));
+}
+function assertAccepted(gate, kind, resolver) {
+  const accepts = [...KIND_ACCEPTS[kind] ?? KIND_ACCEPTS.correctness];
+  if (accepts.includes(resolver)) return;
+  const names = accepts.map((name) => `${{ "review-app": "an answer in a review app", "quoted-answer": "a quoted answer", policy: "a policy", agent: "an agent's closing without an answer" }[name]} (${name})`);
+  throw error("resolution_not_accepted", `The ${kind} gate ${gate} accepts only ${names.join(", ").replace(/, ([^,]*)$/, ", or $1")}, so ${resolver} cannot resolve it.`, { gate, kind, resolver, accepts });
+}
+async function closeTakenGate(projectRoot, initiative, id, at) {
+  if (!await refuseShipped(projectRoot, initiative).then(() => true, () => false)) return false;
+  const resolved = await resolveState(projectRoot, initiative);
+  const peek = await loadState(resolved.path);
+  if (!peek.exists || !peek.valid || !peek.state.pending.some((item) => isRecord(item) && item.id === id)) return false;
+  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+    const current = await loadState(resolved.path);
+    if (!current.exists || !current.valid) return false;
+    const position = current.state.pending.findIndex((item) => isRecord(item) && item.id === id);
+    if (position === -1) return false;
+    const pending = [...current.state.pending];
+    const [gate] = pending.splice(position, 1);
+    const closed = [...current.state.closed ?? [], { ...gate, closedAt: at, reason: TAKEN_REASON }].slice(-CLOSED_LIMIT);
+    const candidate = normalizeState({ ...withoutTakeClosings(current.state), pending, closed });
+    if (validateStateValue(candidate).errors.length > 0) return false;
+    const from = [...takeClosingsOf(current), current.revision].slice(-TAKE_CLOSINGS_LIMIT);
+    const fitted = fitState({ ...candidate, takeClosings: { from, state: "0".repeat(64) } });
+    if (fitted === null) throw error("artifact_too_large", "The coordination state exceeds 1 MiB with its history and closed gates dropped and was not written.");
+    const written = { ...fitted.state, takeClosings: { from, state: takeContentOf(fitted.state) } };
+    await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, serialize(written));
+    return true;
+  }, error));
 }
 async function closeShipGate(projectRoot, initiative, id) {
   const resolved = await resolveState(projectRoot, initiative);
@@ -1119,7 +1374,9 @@ async function closeShipGate(projectRoot, initiative, id) {
   if (validation.errors.length > 0) {
     throw error("invalid_state", "The state without the ship's gate is invalid and was not written.", { errors: validation.errors });
   }
-  await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
+  const closedByShip = closed[closed.length - 1];
+  const ending = await endingResolutions(resolved.root, resolved.initiative, [closedByShip], /* @__PURE__ */ new Map(), effectiveSettings(current.state).autonomy, current.state);
+  await ending.recordThen(() => writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate)));
   return true;
 }
 async function answerUserGate({ projectRoot, initiative, id, choice = null, note = null, write = writeRecord, env = process.env }) {
@@ -1127,7 +1384,8 @@ async function answerUserGate({ projectRoot, initiative, id, choice = null, note
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
   await mkdir(path.dirname(resolved.path), { recursive: true });
-  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+  let shown = null;
+  const answered = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     await refuseShipped(projectRoot, initiative);
     const current = await loadState(resolved.path);
     if (!current.exists || !current.valid) {
@@ -1154,11 +1412,13 @@ async function answerUserGate({ projectRoot, initiative, id, choice = null, note
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The answered state is invalid and was not written.", { errors: validation.errors });
     }
-    await writeGateAnswer({ projectRoot, initiative, gate, choice, note: normalizedNote, answeredAt, env });
     await write(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(candidate));
+    shown = await recordReviewAppResolution(resolved.root, resolved.initiative, gate, { answer: { choice, note: normalizedNote }, entry: { id: null, by: null, at: pending[position].answer.answeredAt } });
     const updated = await loadState(resolved.path);
     return { ...publicStateResult(resolved, updated), gate: pending[position] };
   }, error));
+  await keepShownAnswer(shown, env);
+  return answered;
 }
 async function recordPersonAction({ projectRoot, initiative, prepare, env = process.env }) {
   const decide = async (resolved2, current) => {
@@ -1175,7 +1435,8 @@ async function recordPersonAction({ projectRoot, initiative, prepare, env = proc
   await moveLegacyRecords(projectRoot);
   const resolved = await resolveState(projectRoot, initiative);
   await mkdir(path.dirname(resolved.path), { recursive: true });
-  return withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
+  let shown = null;
+  const recorded = await withStateLock(resolved.path, () => withFileLock(resolved.path, async () => {
     const current = await loadState(resolved.path);
     const change = await decide(resolved, current);
     if (change === null) return { ...publicStateResult(resolved, current), entry: null };
@@ -1202,7 +1463,7 @@ async function recordPersonAction({ projectRoot, initiative, prepare, env = proc
     if (withdraw) {
       const position = before.pending.findIndex((item) => isRecord(item) && item.id === withdraw.id);
       if (position === -1) throw error("unknown_gate", "The question is no longer open; the agent resolved or withdrew it.");
-      if (before.pending[position].answer) throw error("gate_answered", "The question already has an answer.");
+      if (before.pending[position].answer && !withdraw.answered) throw error("gate_answered", "The question already has an answer.");
       candidate.pending = before.pending.filter((_, index) => index !== position);
       candidate.closed = [...before.closed ?? [], { ...closedGate(before.pending[position], withdraw.reason), closedAt: entry.at }].slice(-CLOSED_LIMIT);
     }
@@ -1211,10 +1472,26 @@ async function recordPersonAction({ projectRoot, initiative, prepare, env = proc
     if (validation.errors.length > 0) {
       throw error("invalid_state", "The changed state is invalid and was not written.", { errors: validation.errors });
     }
-    if (answer) await writeGateAnswer({ projectRoot, initiative, gate: before.pending.find((item) => isRecord(item) && item.id === answer.id), choice: answer.choice, note: answer.note, answeredAt: entry.at, entry: entry.id, env });
     await writeRecord(resolved.root, { kind: "state", initiative: resolved.initiative }, stateContents(normalized, entry.id));
+    const ended = answer ?? withdraw;
+    if (ended) shown = await recordReviewAppResolution(resolved.root, resolved.initiative, before.pending.find((item) => isRecord(item) && item.id === ended.id), { answer: answer ? { choice: answer.choice, note: answer.note } : null, entry });
     return { ...publicStateResult(resolved, await loadState(resolved.path)), created: !current.exists, entry };
   }, error));
+  await keepShownAnswer(shown, env);
+  return recorded;
+}
+async function recordReviewAppResolution(projectRoot, initiative, gate, { answer, entry }) {
+  if (!isRecord(gate)) return null;
+  const key = askingKey(initiative, gate);
+  const kind = gateKindOf(gate, { workItems: await workItemGates(projectRoot, initiative), record: await readResolutionRecord(projectRoot, key) });
+  await recordResolution(projectRoot, key, reviewAppResolution({ kind, answer, entry }));
+  return kind === "sandbox-exit" && answer ? { initiative, gate, choice: answer.choice } : null;
+}
+async function keepShownAnswer(shown, env) {
+  if (!shown) return;
+  const { recordShownAnswer } = await import("./sandbox-asks.mjs");
+  await recordShownAnswer(shown.initiative, shown.gate, shown.choice, env).catch(() => {
+  });
 }
 async function checkpointPause({ projectRoot, initiative, expectedRevision, activeSlice, recoveryContent, changes }) {
   validateChanges(changes);
@@ -1297,9 +1574,12 @@ export {
   CoordinationStateError,
   HISTORY_LIMIT,
   INITIATIVE_SETTINGS,
+  TAKEN_REASON,
+  answerSandboxAskInChat,
   answerUserGate,
   checkpointPause,
   closeShipGate,
+  closeTakenGate,
   earlierReason,
   effectiveSettings,
   historyEntryProblem,

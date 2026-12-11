@@ -1,7 +1,7 @@
 // Generated from src/server/workflow/workspace-manifests.mts by scripts/native-build/compile.mjs.
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { parseStoreJson } from "./store-json.mjs";
+import { JSON_DEPTH_MAX, parseStoreJson } from "./store-json.mjs";
 const MANIFEST_MAX_BYTES = 1024 * 1024;
 const MEMBER_MANIFESTS = ["package.json", "Cargo.toml", "go.mod", "Package.swift"];
 const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock", "go.work.sum"];
@@ -167,9 +167,10 @@ function parseToml(text) {
       index += 1;
     }
   };
-  const value = () => {
+  const value = (depth = 1) => {
     const character = text[index];
     if (character === '"' || character === "'") return string();
+    if ((character === "[" || character === "{") && depth > JSON_DEPTH_MAX) fail(`arrays and inline tables nested deeper than ${JSON_DEPTH_MAX} levels`);
     if (character === "[") {
       index += 1;
       const items = [];
@@ -179,7 +180,7 @@ function parseToml(text) {
           index += 1;
           return items;
         }
-        items.push(value());
+        items.push(value(depth + 1));
         space();
         if (text[index] === ",") {
           index += 1;
@@ -205,7 +206,7 @@ function parseToml(text) {
         if (text[index] !== "=") fail("an inline table key without =");
         index += 1;
         blank();
-        assign(inline, parts, value());
+        assign(inline, parts, value(depth + 1));
         space();
         if (text[index] === ",") {
           index += 1;
@@ -417,6 +418,33 @@ async function workspacePatterns(root, skipped) {
   });
   return tools.size ? { include, exclude, tools } : null;
 }
+function readPackageManifest(text) {
+  const manifest = parseJson(text);
+  const dependencies = [];
+  for (const field of PACKAGE_DEPENDENCIES) if (isObject(manifest[field])) dependencies.push(...Object.keys(manifest[field]));
+  return { name: typeof manifest.name === "string" ? manifest.name : null, testScript: isObject(manifest.scripts) && Object.hasOwn(manifest.scripts, "test"), dependencies };
+}
+function readCargoManifest(text, folder, tables = ["dependencies", "dev-dependencies", "build-dependencies"]) {
+  const manifest = parseToml(text);
+  const name = isObject(manifest.package) && typeof manifest.package.name === "string" ? manifest.package.name : null;
+  const sources = [manifest, ...isObject(manifest.target) ? Object.values(manifest.target).filter(isObject) : []];
+  const dependencies = [];
+  for (const source of sources) {
+    for (const table of tables) {
+      if (!isObject(source[table])) continue;
+      for (const [key, dependency] of Object.entries(source[table])) {
+        const crate = isObject(dependency) && typeof dependency.package === "string" ? dependency.package : key;
+        const resolved = isObject(dependency) && typeof dependency.path === "string" ? path.posix.normalize(path.posix.join(folder, dependency.path.replaceAll("\\", "/"))).replace(/\/+$/, "") : null;
+        dependencies.push({ key, crate, path: resolved });
+      }
+    }
+  }
+  return { name, dependencies };
+}
+function readGoManifest(text) {
+  const modules = goDirectives(text, "module");
+  return { module: modules.length && modules[0][0] ? modules[0][0] : null, requires: goDirectives(text, "require").map((words) => words[0]).filter(Boolean) };
+}
 async function readMember(root, folder, skipped) {
   const member = { packageName: null, cargoName: null, module: null, testScript: false, packageDependencies: [], cargoPaths: [], requires: [] };
   let unreadable = false;
@@ -432,25 +460,20 @@ async function readMember(root, folder, skipped) {
     }
   };
   await read("package.json", (text) => {
-    const manifest = parseJson(text);
-    if (typeof manifest.name === "string") member.packageName = manifest.name;
-    member.testScript = isObject(manifest.scripts) && Object.hasOwn(manifest.scripts, "test");
-    for (const field of PACKAGE_DEPENDENCIES) if (isObject(manifest[field])) member.packageDependencies.push(...Object.keys(manifest[field]));
+    const manifest = readPackageManifest(text);
+    member.packageName = manifest.name;
+    member.testScript = manifest.testScript;
+    member.packageDependencies.push(...manifest.dependencies);
   });
   await read("Cargo.toml", (text) => {
-    const manifest = parseToml(text);
-    if (isObject(manifest.package) && typeof manifest.package.name === "string") member.cargoName = manifest.package.name;
-    for (const field of CARGO_DEPENDENCIES) {
-      if (!isObject(manifest[field])) continue;
-      for (const dependency of Object.values(manifest[field])) {
-        if (isObject(dependency) && typeof dependency.path === "string") member.cargoPaths.push(path.posix.normalize(path.posix.join(folder, dependency.path.replaceAll("\\", "/"))).replace(/\/+$/, ""));
-      }
-    }
+    const manifest = readCargoManifest(text, folder, CARGO_DEPENDENCIES);
+    member.cargoName = manifest.name;
+    member.cargoPaths.push(...manifest.dependencies.flatMap((dependency) => dependency.path === null ? [] : [dependency.path]));
   });
   await read("go.mod", (text) => {
-    const modules = goDirectives(text, "module");
-    if (modules.length && modules[0][0]) member.module = modules[0][0];
-    member.requires = goDirectives(text, "require").map((words) => words[0]).filter(Boolean);
+    const manifest = readGoManifest(text);
+    member.module = manifest.module;
+    member.requires = manifest.requires;
   });
   return unreadable ? { unreadable: true } : member;
 }
@@ -468,7 +491,6 @@ function blockMarkdown(components, sharedPaths) {
   for (const component of components) {
     lines.push(`- ${component.name}: ${component.folder}`);
     if (component.testCommand !== null) lines.push(`  - Test command: ${component.testCommand}`);
-    if (component.dependsOn.length) lines.push(`  - Depends on: ${component.dependsOn.join(", ")}`);
   }
   if (sharedPaths.length) lines.push(`- Shared paths: ${sharedPaths.join(", ")}`);
   return lines.map((entry) => `${entry}
@@ -503,33 +525,18 @@ async function proposeComponents(root, { rootName }) {
     taken.add(name);
     member.name = name;
   }
-  const byPackage = /* @__PURE__ */ new Map();
-  const byModule = /* @__PURE__ */ new Map();
-  const byFolder = new Map(members.map((member) => [member.folder, member]));
-  for (const member of members) {
-    if (member.unreadable) continue;
-    if (member.packageName !== null && !byPackage.has(member.packageName)) byPackage.set(member.packageName, member);
-    if (member.module !== null && !byModule.has(member.module)) byModule.set(member.module, member);
-  }
-  const components = members.map((member) => {
-    if (member.unreadable) return { name: member.name, folder: member.folder, testCommand: null, dependsOn: [] };
-    const dependencies = /* @__PURE__ */ new Set();
-    for (const name of member.packageDependencies) if (byPackage.has(name)) dependencies.add(byPackage.get(name));
-    for (const folder of member.cargoPaths) if (byFolder.has(folder)) dependencies.add(byFolder.get(folder));
-    for (const module of member.requires) if (byModule.has(module)) dependencies.add(byModule.get(module));
-    dependencies.delete(member);
-    return {
-      name: member.name,
-      folder: member.folder,
-      testCommand: member.testScript ? `${manager} run test` : null,
-      dependsOn: [...dependencies].map((dependency) => dependency.name).sort(byCodePoint)
-    };
-  });
+  const components = members.map((member) => ({ name: member.name, folder: member.folder, testCommand: !member.unreadable && member.testScript ? `${manager} run test` : null }));
   return { markdown: blockMarkdown(components, sharedPaths), components, sharedPaths, skipped };
 }
 export {
+  Unreadable,
   componentName,
+  goDirectives,
+  parseJson,
   parseToml,
   pnpmPatterns,
-  proposeComponents
+  proposeComponents,
+  readCargoManifest,
+  readGoManifest,
+  readPackageManifest
 };

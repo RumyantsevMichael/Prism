@@ -231,6 +231,12 @@ class NativeSemanticRuntime {
     const key = component ? componentStorageKey(root, component.folder === "" ? "" : component.name) : projectStorageKey(root);
     return { root, directory: path.join(this.directory, "projects", key) };
   }
+  /** The content fingerprints whose index of a component of the project at projectRoot is stored on this machine, so a preparation of that content only loads it. */
+  async storedFingerprints(projectRoot, component) {
+    const location = await this.location(projectRoot, component);
+    const names = await readdir(location.directory).catch(() => []);
+    return new Set(names.flatMap((name) => /^generation-([0-9a-f]{64})-.+\.json$/.exec(name)?.[1] ?? []));
+  }
   async published(directory) {
     try {
       return await readJson(path.join(directory, "current.json"));
@@ -451,7 +457,7 @@ class NativeSemanticRuntime {
       if (typeof projectRoot === "string" && !fingerprints.has(projectRoot)) fingerprints.set(projectRoot, gitFingerprint(projectRoot));
       const fingerprint = typeof projectRoot === "string" ? await fingerprints.get(projectRoot) : null;
       const read = ++this.reads, snapshot = await source.snapshot(), location = await this.location(snapshot.root, component);
-      const live = snapshot.enumerator !== "retained";
+      const live = !["retained", "commit"].includes(snapshot.enumerator ?? "");
       if (expectedSnapshot && expectedSnapshot !== snapshot.sourceFingerprint) throw semanticError("stale_snapshot", "The expected repository snapshot has changed. Repeat the reuse search.");
       const generationKey = `${location.directory}\0${snapshot.sourceFingerprint}\0${manifest.identity}`;
       if (retryLimited && this.limited.get(generationKey)?.status === "degraded") this.limited.delete(generationKey);

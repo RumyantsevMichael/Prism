@@ -36,6 +36,7 @@ const SETTINGS = Object.freeze([
   setting("verification", "How to check a change", "Anything an agent should do to check its work beyond the tests, such as a manual step. Prism finds the tests itself.", "repository", "Verification", null, "text"),
   setting("components", "Components", "The parts of this repository that agents plan and test on their own, such as a service or a package. A repository with none is one component.", "repository", "Components", null, "components", Object.freeze([])),
   setting("sharedPaths", "Shared paths", "Files that belong to every component, such as a lock file, so a change to them checks every component.", "repository", "Components", "Shared paths", "sharedPaths", Object.freeze([])),
+  setting("runtimeDependencies", "Runtime dependencies", "Calls between components that no manifest or import shows, such as an HTTP request or a queued message, each with the file of the calling component that holds its evidence as text. A dependents' run counts one while that file holds the evidence at the tested commit.", "repository", "Components", null, "runtimeDependencies", Object.freeze([])),
   setting("project.product.name", "Product name", "The name agents use for what you are building, in plans and in documentation.", "project", "Product", "Name", "line"),
   setting("project.product.description", "What it does", "One or two sentences. Agents read it to understand who the product is for.", "project", "Product", "One-line description", "line"),
   setting("project.tracker.kind", "Issue tracker", "Where bugs and follow-ups are filed. Agents open and link issues here.", "project", "Tracker", "System", "choice", null, TRACKER_KINDS),
@@ -96,7 +97,7 @@ function componentValues(config, diagnostics) {
   try {
     const declaration = readComponents(config);
     return {
-      components: declaration.declared.map(({ name, folder, testCommand, dependsOn }) => ({ name, folder, testCommand, dependsOn: [...dependsOn] })),
+      components: declaration.declared.map(({ name, folder, testCommand }) => ({ name, folder, testCommand })),
       sharedPaths: [...declaration.sharedPaths]
     };
   } catch (error) {
@@ -151,6 +152,11 @@ async function answerSettings(projectRoot, config, bytes, stored) {
       return value === null ? answer(fallback(), "default") : { ...answer(value, "file"), source: "store" };
     }
     if (definition.kind === "components") return declaresComponents(config, "components") || components === null ? answer(components, "file") : answer([], "default");
+    if (definition.kind === "runtimeDependencies") {
+      const held = config.format === "yaml" ? yamlValue(config.yaml.data, definition.key) : void 0;
+      if (!Array.isArray(held) || !held.length) return answer([], held === void 0 || held === null ? "default" : "file");
+      return answer(held.map(({ component, dependsOn, file, evidence }) => ({ component, dependsOn, file, evidence })), "file");
+    }
     if (definition.kind === "sharedPaths") return declaresComponents(config, "sharedPaths") || sharedPaths === null ? answer(sharedPaths, "file") : answer([], "default");
     if (definition.kind === "path") {
       const key = definition.key.slice("paths.".length);

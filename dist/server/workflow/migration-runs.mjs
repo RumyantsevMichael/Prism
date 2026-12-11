@@ -472,10 +472,11 @@ async function supersedeRuns(root, runs, checked) {
   const ids = new Set(ending.map(({ run }) => run.id));
   const staying = runs.filter((run) => !ids.has(run.id));
   const sets = [...findMigrationSets(staying, checked).map((set) => ({ set, id: runIdOf(set) })), ...staying.filter((run) => LIVE_STATUSES.has(run.status)).map((run) => ({ set: run.set, id: run.id }))];
+  const holds = (set, artifact) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry) => sameArtifact(entry, artifact) && entry.version === artifact.version);
   const ended = [];
   for (const { run, changed, format } of ending) {
     const names = changed.map(artifactName).join(", ");
-    const next = sets.filter(({ set }) => set.type === run.set.type && changed.some((artifact) => set.formatVersion === artifact.formatVersion && set.artifacts.some((entry) => sameArtifact(entry, artifact)))).map(({ id }) => id);
+    const next = [...new Set(sets.filter(({ set }) => set.type === run.set.type && changed.some((artifact) => holds(set, artifact))).map(({ id }) => id))];
     const by = next.length ? ` The run ${next.join(", ")} migrates ${changed.length === 1 ? "it" : "them"} now.` : "";
     const reason = format ? `${NEWER_FORMAT}${changed[0].formatVersion}: ${names}.${by}` : `${SUPERSEDED}${names}.${by}`;
     const record = await endRun(root, run.id, reason);

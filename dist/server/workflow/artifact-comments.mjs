@@ -9,6 +9,7 @@ import { ARTIFACT_COMMENT_FILE, COMMENTS_PER_ARTIFACT_MAX, resolveStatusFile } f
 import { scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { validUntil } from "./view-validity.mjs";
+import { storeFileOf } from "./store-reads.mjs";
 const COMMENT_TEXT_MAX = 4e3;
 const COMMENT_FILE_MAX = 64 * 1024;
 const FUTURE_SLACK_MS = 5 * 60 * 1e3;
@@ -65,6 +66,11 @@ async function savedComment(target, location) {
 }
 const shown = (name, value) => ({ id: name.slice(0, -".json".length), version: value.version, line: value.line, text: value.text, author: { name: value.author.name, host: value.author.host }, at: value.at, entry: value.entry });
 async function readCommentFile(target) {
+  const kept = storeFileOf(target);
+  if (kept) {
+    const file = await kept.layer.file(kept.relative, COMMENT_FILE_MAX).catch(() => null);
+    return file?.bytes ?? null;
+  }
   if (!constants.O_NOFOLLOW && !(await lstat(target).catch(() => null))?.isFile()) return null;
   let handle;
   try {

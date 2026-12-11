@@ -1,8 +1,9 @@
 // Generated from src/server/session/agent-harnesses.mts by scripts/native-build/compile.mjs.
 import { createHash, randomBytes } from "node:crypto";
-import { readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { renameWhenFree } from "../workflow/artifact-store.mjs";
 import { hostDefinition } from "./launch-hosts.mjs";
 const HARNESS_PATTERN = /^(claude-code|codex|acp-[a-z0-9][a-z0-9-]{0,39})$/;
 const isHarness = (value) => typeof value === "string" && HARNESS_PATTERN.test(value);
@@ -40,7 +41,10 @@ async function writeCodexSession({ holder, directory = codexSessionDirectory(), 
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ at: new Date(now).toISOString() })}
 `, { mode: 384 });
-  await rename(temporary, file);
+  await renameWhenFree(temporary, file).catch(async (error) => {
+    await rm(temporary, { force: true });
+    throw error;
+  });
   return true;
 }
 async function codexSessionSeen(holder, { directory = codexSessionDirectory(), now = Date.now() } = {}) {

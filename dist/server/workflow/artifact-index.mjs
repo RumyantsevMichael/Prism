@@ -1,48 +1,43 @@
 // Generated from src/server/workflow/artifact-index.mts by scripts/native-build/compile.mjs.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { ARTIFACT_STATUS, artifactLocation, scopeFolder, STATUS_RECORD_NAME, wellFormedName } from "./artifact-paths.mjs";
+import { ARTIFACT_STATUS, artifactLocation, STATUS_RECORD_NAME, wellFormedName } from "./artifact-paths.mjs";
 import { hasStatus, parseRecord } from "./artifact-status.mjs";
-import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
-const MAX_AGE_MS = 60 * 1e3;
+import { storeReads } from "./store-reads.mjs";
 const KINDS = ["requirements", "adrs", "plans", "glossary", "roadmap"];
 const HASH_CHUNK = 1024 * 1024;
 const READS_AT_ONCE = 32;
-const STAMPS = "artifact-index";
 const indexes = /* @__PURE__ */ new Map();
 const refreshes = /* @__PURE__ */ new Map();
-const generations = /* @__PURE__ */ new Map();
-const stampOf = (base) => path.join(reviewAppDirectory(), STAMPS, createHash("sha256").update(base).digest("hex").slice(0, 16));
+const refreshing = /* @__PURE__ */ new Map();
 const fileStamp = (info) => `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
 async function markArtifactIndexStale(storeBase) {
-  generations.set(storeBase, (generations.get(storeBase) ?? 0) + 1);
-  try {
-    await mkdir(path.dirname(stampOf(storeBase)), { recursive: true });
-    await writeFile(stampOf(storeBase), `${randomBytes(16).toString("hex")}
-`);
-  } catch {
-  }
+  storeReads(storeBase).changed([]);
 }
 async function artifactIndex(seen, scopes) {
   const storeBase = seen.store.base;
   const key = [storeBase, ...scopes.map((scope) => scope.label)].join("\0");
-  const token = await readFile(stampOf(storeBase), "utf8").catch(() => "");
-  const generation = generations.get(storeBase) ?? 0;
+  const revision = await storeReads(storeBase).current();
   let index = indexes.get(key);
-  const fresh = index?.list && index.token === token && index.generation === generation && Date.now() - index.builtAt <= MAX_AGE_MS && await foldersUnchanged(index.folders);
+  const fresh = index?.list && index.revision === revision;
   if (!fresh) {
     let pending = refreshes.get(key);
+    if (pending && refreshing.get(key) !== revision) pending = void 0;
     if (!pending) {
-      pending = refresh(seen, scopes, index, { token, generation, key }).finally(() => refreshes.delete(key));
+      refreshing.set(key, revision);
+      const started = refresh(seen, scopes, index, { revision, key }).finally(() => {
+        if (refreshes.get(key) === started) refreshes.delete(key);
+      });
+      pending = started;
       refreshes.set(key, pending);
     }
     index = await pending;
   }
   return { indexedAt: new Date(index.builtAt).toISOString(), entries: index.list };
 }
-async function refresh(seen, scopes, previous, { token, generation, key }) {
+async function refresh(seen, scopes, previous, { revision, key }) {
   const builtAt = Date.now();
   const files = previous?.files ?? /* @__PURE__ */ new Map();
   const statuses = previous?.statuses ?? /* @__PURE__ */ new Map();
@@ -50,10 +45,7 @@ async function refresh(seen, scopes, previous, { token, generation, key }) {
   const nextStatuses = /* @__PURE__ */ new Map();
   const reads = limiter(READS_AT_ONCE);
   const jobs = [];
-  const folders = /* @__PURE__ */ new Map();
-  await noteFolder(folders, seen.base);
   for (const scope of scopes) {
-    await noteFolder(folders, path.join(seen.base, ...scopeFolder(scope).split("/").filter(Boolean)));
     for (const kind of KINDS) {
       if (kind === "roadmap" && scope.kind !== "workspace") continue;
       const location = artifactLocation(scope, { kind, rest: kind === "glossary" || kind === "roadmap" ? null : "" });
@@ -63,7 +55,7 @@ async function refresh(seen, scopes, previous, { token, generation, key }) {
       if (folder === null) {
         const info = await lstat(path.join(seen.base, ...location.split("/"))).catch(() => null);
         if (info?.isFile()) found.push({ location, rest: null, info });
-      } else await walk(path.join(seen.base, ...folder.split("/")), folder, "", found, null, folders);
+      } else await walk(path.join(seen.base, ...folder.split("/")), folder, "", found, null);
       for (const file of found) {
         const stamp = fileStamp(file.info);
         const held = files.get(file.location);
@@ -96,17 +88,9 @@ async function refresh(seen, scopes, previous, { token, generation, key }) {
     if (hasStatus(entry.kind)) entry.status = nextStatuses.get(entry.location)?.status ?? parseRecord(entry.kind, null).status;
     list.push(entry);
   }
-  const index = { token, generation, builtAt, folders, files: next, statuses: nextStatuses, list };
-  indexes.set(key, index);
+  const index = { revision, builtAt, files: next, statuses: nextStatuses, list };
+  if (refreshing.get(key) === revision) indexes.set(key, index);
   return index;
-}
-const folderStamp = (info) => info ? `${info.mtimeMs}:${info.ctimeMs}:${info.ino}` : "missing";
-async function noteFolder(folders, folder) {
-  folders.set(folder, folderStamp(await lstat(folder).catch(() => null)));
-}
-async function foldersUnchanged(folders) {
-  const checks = await Promise.all([...folders].map(async ([folder, stamp]) => folderStamp(await lstat(folder).catch(() => null)) === stamp));
-  return checks.every(Boolean);
 }
 async function exactName(base, location) {
   const names = location.split("/");
@@ -117,8 +101,7 @@ async function exactName(base, location) {
     return false;
   }
 }
-async function walk(directory, location, prefix, found, only = null, folders = null) {
-  if (folders) await noteFolder(folders, directory);
+async function walk(directory, location, prefix, found, only = null) {
   let entries;
   try {
     entries = await readdir(directory, { withFileTypes: true });
@@ -129,7 +112,7 @@ async function walk(directory, location, prefix, found, only = null, folders = n
     if (!wellFormedName(entry.name)) return;
     const rest = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
     const target = path.join(directory, entry.name);
-    if (entry.isDirectory()) return walk(target, location, rest, found, only, folders);
+    if (entry.isDirectory()) return walk(target, location, rest, found, only);
     if (!entry.isFile() || only !== null && entry.name !== only) return;
     const info = await lstat(target).catch(() => null);
     if (info?.isFile()) found.push({ location: `${location}/${rest}`, rest, info });

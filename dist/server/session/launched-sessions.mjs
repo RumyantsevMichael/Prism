@@ -351,6 +351,21 @@ async function launchOf(env, id, { projectRoot, initiative }) {
   if (record.store !== await storeLocation(await realpath(projectRoot))) return null;
   return { folder, record };
 }
+async function launchContinues(env = process.env) {
+  const id = env.PRISM_LAUNCH;
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return null;
+  try {
+    const record = await readLaunchRecord(launchFolder(env, id));
+    if (!record) return null;
+    const initiative = typeof record.initiative === "string" ? record.initiative : null;
+    if (typeof record.answeredGate === "string" && record.answeredGate) return { kind: "new-session", gate: record.answeredGate, initiative };
+    const asker = askerResumeOf(record.askerResume);
+    if (asker?.gate) return { kind: "resume", gate: asker.gate, initiative: asker.initiative ?? initiative };
+    return null;
+  } catch {
+    return null;
+  }
+}
 async function launchHost({ projectRoot, initiative, env = process.env }) {
   const id = env.PRISM_LAUNCH;
   if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id) || typeof projectRoot !== "string") return null;
@@ -638,7 +653,10 @@ async function pageViewer(projectRoot, at) {
     let read = await factsOf(folder, record);
     const current = await confirmedLaunchRecord(folder, record);
     if (current !== record) read = await factsOf(folder, current);
-    return launchView(current, { now: at, ...read });
+    const view = launchView(current, { now: at, ...read });
+    const token = current.runs.at(-1)?.token;
+    if (view.state === "finished" && read.results.checks.some((check) => check.run === token)) return launchView(current, { now: at, ...await factsOf(folder, current) });
+    return view;
   };
   return { checkout, store, viewOf };
 }
@@ -764,6 +782,7 @@ export {
   hostAvailability,
   hostSessionRunning,
   initiativeRunning,
+  launchContinues,
   launchEndReason,
   launchHost,
   launchRunStatus,

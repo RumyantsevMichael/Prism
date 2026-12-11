@@ -1,6 +1,7 @@
 // Generated from src/server/workflow/store-format.mts by scripts/native-build/compile.mjs.
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { renameWhenFree } from "./artifact-store.mjs";
+import { storeReads } from "./store-reads.mjs";
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
@@ -29,27 +30,16 @@ function parseStoreFormat(bytes) {
   return { format: valid ? value.format : null, release };
 }
 async function diskFormat(base) {
-  const target = path.join(base, STORE_FORMAT_FILE);
   const unknown = { format: null, release: null };
+  let file;
   try {
-    if (!(await lstat(target)).isFile()) return unknown;
+    file = await storeReads(base).file(STORE_FORMAT_FILE, STORE_FORMAT_BYTES_MAX);
   } catch (error) {
     return ["ENOENT", "ENOTDIR"].includes(error.code) ? null : unknown;
   }
-  let handle;
-  try {
-    handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
-  } catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes(error.code)) return null;
-    return unknown;
-  }
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.size > STORE_FORMAT_BYTES_MAX) return unknown;
-    return parseStoreFormat(await handle.readFile());
-  } finally {
-    await handle.close();
-  }
+  if (file === null) return null;
+  if (file.bytes === null) return unknown;
+  return parseStoreFormat(file.bytes);
 }
 const tipFormats = /* @__PURE__ */ new Map();
 const blobFormats = /* @__PURE__ */ new Map();
@@ -228,6 +218,8 @@ async function beforeStoreWrite(base, { renameFile } = {}) {
         await renameWhenFree(temporary, marker, { renameFile, stopRetry: markerExists });
       } catch (error) {
         if (!await markerExists()) throw error;
+      } finally {
+        storeReads(base).changed([STORE_FORMAT_FILE]);
       }
     } finally {
       await rm(temporary, { force: true }).catch(() => {

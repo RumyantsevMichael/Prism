@@ -5,6 +5,7 @@ import { readWorkflowConfig } from "../workflow/workflow-config.mjs";
 import { componentOf, listComponents, listsComponents, readComponents } from "../workflow/components.mjs";
 import { NativeRepositoryIntelligence, RepositoryScan } from "./native-repository-intelligence.mjs";
 import { semanticError } from "./native-semantic-runtime.mjs";
+import { commitSources } from "./commit-source.mjs";
 import { FUSION_OFFSET, fusionWeights } from "../../native-runtime/fusion.mjs";
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 const inside = (file, folder) => file === folder || file.startsWith(`${folder}/`);
@@ -37,6 +38,11 @@ function componentSources(root, declaration, options = {}) {
     source: new NativeRepositoryIntelligence(root, { ...options, scan, filter: (file) => componentOf(declaration, file).identity === component.identity })
   }));
 }
+async function commitComponentSources(root, commit, declaration, directory, { entries, accepts = () => true } = {}) {
+  const groups = new Map(declaration.components.map((component) => [component.identity, (file) => accepts(file) && componentOf(declaration, file).identity === component.identity]));
+  const sources = await commitSources(root, commit, groups, directory, entries);
+  return declaration.components.map((component) => ({ component: component.identity, name: component.name, folder: component.folder, source: sources.get(component.identity) }));
+}
 async function verifyComponents(entries, verify = (source) => source.verifySnapshot()) {
   for (const scan of new Set(entries.map((entry) => entry.scan))) scan?.refresh();
   for (const entry of entries) await verify(entry.source);
@@ -52,7 +58,7 @@ async function baselineSources(declaration, open) {
   return sources;
 }
 async function selectComponents(declaration, sources, paths = []) {
-  const candidates = paths.length ? sources.filter((entry) => paths.some((item) => entry.folder === "" ? !declaration.declared.some((component) => inside(item, component.folder)) : inside(item, entry.folder) || inside(entry.folder, item))) : sources;
+  const candidates = paths.length ? sources.filter((entry) => paths.some((item) => componentOf(declaration, item).identity === entry.component || entry.folder !== "" && inside(entry.folder, item))) : sources;
   const selected = [];
   for (const entry of candidates) {
     const { files } = await entry.source.snapshot();
@@ -200,6 +206,7 @@ async function selectedComponents(projectRoot, declaration, paths, expectedSnaps
 export {
   answeringPreparation,
   baselineSources,
+  commitComponentSources,
   componentDiagnostics,
   componentResult,
   componentSources,

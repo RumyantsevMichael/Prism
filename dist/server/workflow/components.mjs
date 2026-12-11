@@ -43,8 +43,9 @@ function yamlDeclaration(data) {
   const repository = yamlRepositoryOf(data);
   if (repository.entry !== void 0) throw invalidYaml(repository.entry, `names the repository with a name that is not ${NAME_RULE}`);
   const stack = typeof data.stack?.testCommand === "string" ? data.stack.testCommand.trim() : "";
-  const root = { name: repository.name, identity: `${repository.name}/${repository.name}`, folder: "", testCommand: none(stack) ? null : stack, dependsOn: [] };
+  const root = { name: repository.name, identity: `${repository.name}/${repository.name}`, folder: "", testCommand: none(stack) ? null : stack };
   const declared = [];
+  const ignored = [];
   for (const [name, spec] of Object.entries(data.components ?? {})) {
     const entry = `components.${name}`;
     if (!COMPONENT_NAME.test(name)) throw invalidYaml(entry, `names a component with a name that is not ${NAME_RULE}`);
@@ -52,12 +53,9 @@ function yamlDeclaration(data) {
     if (folder === null) throw invalidYaml(entry, "names a folder that is not a project-relative path.");
     if (name === root.name) throw invalidYaml(entry, `declares the name of the root component ${root.name}.`);
     const command = typeof spec?.testCommand === "string" ? spec.testCommand.trim() : "";
-    const component = { name, identity: `${repository.name}/${name}`, folder, testCommand: none(command) ? null : command, dependsOn: [], line: entry, commandSet: true };
-    for (const dependency of spec?.dependsOn ?? []) {
-      const parts = dependency.trim().split("/");
-      if (parts.length > 2 || !parts.every((part) => COMPONENT_NAME.test(part))) throw invalidYaml(entry, "names a dependency that is neither a component name nor <repository>/<component>.");
-      component.dependsOn.push(dependency.trim());
-    }
+    const component = { name, identity: `${repository.name}/${name}`, folder, testCommand: none(command) ? null : command, line: entry, commandSet: true };
+    const written = yamlEntries(spec?.dependsOn);
+    if (written.length) ignored.push({ component: component.identity, dependsOn: written });
     declared.push(component);
   }
   const sharedPaths = [];
@@ -66,22 +64,27 @@ function yamlDeclaration(data) {
     if (shared === null) throw invalidYaml(`sharedPaths: ${item}`, "lists a shared path that is not a project-relative path.");
     sharedPaths.push(shared);
   }
-  return { repository, root, declared, sharedPaths };
+  return { repository, root, declared, sharedPaths, ignored };
+}
+function yamlEntries(value) {
+  const text = (item) => typeof item === "string" ? item.trim() : item === null || item === void 0 ? "" : typeof item === "object" ? JSON.stringify(item) : String(item);
+  return (Array.isArray(value) ? value : [value]).map(text).filter((item) => item !== "");
 }
 function readComponents(config) {
   const data = yamlData(config);
-  const { repository, root, declared, sharedPaths } = data ? yamlDeclaration(data) : markdownDeclaration(config);
+  const { repository, root, declared, sharedPaths, ignored } = data ? yamlDeclaration(data) : markdownDeclaration(config);
   const file = data ? ".prism/workflow.yaml" : ".prism/workflow.md";
-  return checkedDeclaration(repository.name, root, declared, sharedPaths, file);
+  return checkedDeclaration(repository.name, root, declared, sharedPaths, ignored, file);
 }
 function markdownDeclaration(config) {
   const lines = config?.lines ?? {};
   const repository = repositoryOf(lines.Workspace ?? []);
   if (repository.line !== void 0) throw invalid(repository.line, "names the repository with a name that is not lowercase letters, digits, hyphens, or underscores of at most 64 characters that start and end with a letter or digit.");
   const stack = Object.entries(config?.sections?.Stack ?? {}).find(([key]) => label(key) === "test command")?.[1];
-  const root = { name: repository.name, identity: `${repository.name}/${repository.name}`, folder: "", testCommand: stack === void 0 || none(stack) ? null : stack, dependsOn: [] };
+  const root = { name: repository.name, identity: `${repository.name}/${repository.name}`, folder: "", testCommand: stack === void 0 || none(stack) ? null : stack };
   const declared = [];
   const sharedPaths = [];
+  const written = /* @__PURE__ */ new Map();
   let current = null;
   for (const line of lines.Components ?? []) {
     const top = /^-\s+(.*?)\s*$/.exec(line);
@@ -105,7 +108,7 @@ function markdownDeclaration(config) {
       if (folder === null) throw invalid(line, "names a folder that is not a project-relative path.");
       if (name === root.name) throw invalid(line, `declares the name of the root component ${root.name}.`);
       if (declared.some((component) => component.name === name)) throw invalid(line, `declares the component ${name} a second time.`);
-      current = { name, identity: `${repository.name}/${name}`, folder, testCommand: null, dependsOn: [], line, commandSet: false };
+      current = { name, identity: `${repository.name}/${name}`, folder, testCommand: null, line, commandSet: false };
       declared.push(current);
       continue;
     }
@@ -116,66 +119,26 @@ function markdownDeclaration(config) {
       if (!current.commandSet && !none(command)) current.testCommand = command;
       current.commandSet = true;
     } else if (nestedLabel === "depends on") {
-      for (const dependency of list(unquote(value))) {
-        const parts = dependency.split("/");
-        if (parts.length > 2 || !parts.every((part) => COMPONENT_NAME.test(part))) throw invalid(line, "names a dependency that is neither a component name nor <repository>/<component>.");
-        current.dependsOn.push(dependency);
-      }
+      const entries = list(unquote(value)).filter((item) => item !== "");
+      if (entries.length) written.set(current, [...written.get(current) ?? [], ...entries]);
     } else {
       throw invalid(line, "uses a label other than Test command or Depends on.");
     }
   }
-  return { repository, root, declared, sharedPaths };
+  const ignored = declared.filter((component) => written.has(component)).map((component) => ({ component: component.identity, dependsOn: written.get(component) }));
+  return { repository, root, declared, sharedPaths, ignored };
 }
-function checkedDeclaration(repositoryName, root, declared, sharedPaths, file) {
-  const repository = { name: repositoryName };
+function checkedDeclaration(repositoryName, root, declared, sharedPaths, ignored, file) {
   for (const [index, left] of declared.entries()) {
-    for (const right of declared.slice(index + 1)) {
-      if (inside(left.folder, right.folder) || inside(right.folder, left.folder)) {
-        throw new ComponentError("component_overlap", `The components ${left.name} (${left.folder}) and ${right.name} (${right.folder}) declared in ${file} overlap: each component needs a folder of its own, outside every other component's folder.`, { components: [{ name: left.name, folder: left.folder }, { name: right.name, folder: right.folder }] });
-      }
+    const right = declared.slice(index + 1).find((other) => other.folder === left.folder);
+    if (right) {
+      throw new ComponentError("component_overlap", `The components ${left.name} and ${right.name} declared in ${file} name the same folder ${left.folder}: each component needs a folder of its own.`, { components: [{ name: left.name, folder: left.folder }, { name: right.name, folder: right.folder }] });
     }
   }
-  const names = new Map([[root.name, root], ...declared.map((component) => [component.name, component])]);
-  const local = (dependency) => {
-    const parts = dependency.split("/");
-    return parts.length === 1 ? parts[0] : parts[0] === repository.name ? parts[1] : null;
-  };
-  for (const component of declared) {
-    for (const dependency of component.dependsOn) {
-      const name = local(dependency);
-      if (name !== null && !names.has(name)) throw new ComponentError("component_dependency_unknown", `The component ${component.name} declared in ${file} depends on ${dependency}, which is neither a declared component nor the root component ${root.name}.`, { component: component.name, dependency });
-    }
-  }
-  const edges = (component) => [...new Set(component.dependsOn.map(local).filter((name) => name !== null))].map((name) => names.get(name));
-  for (const start of declared) {
-    const previous = /* @__PURE__ */ new Map();
-    const queue = [start];
-    let found = false;
-    while (queue.length && !found) {
-      const node = queue.shift();
-      for (const next of edges(node)) {
-        if (next === start) {
-          previous.set(start, node);
-          found = true;
-          break;
-        }
-        if (!previous.has(next)) {
-          previous.set(next, node);
-          queue.push(next);
-        }
-      }
-    }
-    if (!found) continue;
-    const back = [start];
-    for (let node = previous.get(start); node !== start; node = previous.get(node)) back.push(node);
-    const cycle = [start, ...back.slice(1).reverse(), start].map((component) => component.name);
-    throw new ComponentError("component_cycle", `The components declared in ${file} depend on each other in a cycle: ${cycle.join(" -> ")}.`, { cycle });
-  }
-  const view = ({ name, identity, folder, testCommand, dependsOn }) => ({ name, identity, folder, testCommand, dependsOn: [...dependsOn] });
+  const view = ({ name, identity, folder, testCommand }) => ({ name, identity, folder, testCommand });
   const rootComponent = view(root);
   const components = declared.map(view);
-  return { repository: repository.name, root: rootComponent, declared: components, components: [rootComponent, ...components], sharedPaths };
+  return { repository: repositoryName, file, root: rootComponent, declared: components, components: [rootComponent, ...components], sharedPaths, ignored: ignored.map((item) => ({ component: item.component, dependsOn: [...item.dependsOn] })) };
 }
 function configuredCommand(declaration, component) {
   const own = component.identity !== declaration.root.identity && component.testCommand !== null;
@@ -198,15 +161,18 @@ function listComponents(config) {
     const data = yamlData(config);
     return { repository: (data ? yamlRepositoryOf(data) : repositoryOf(config?.lines?.Workspace ?? [])).name ?? null, declared: [], problem: { code: error.code, message: error.message } };
   }
-  const identity = (dependency) => dependency.includes("/") ? dependency : `${declaration.repository}/${dependency}`;
   return {
     repository: declaration.repository,
-    declared: declaration.components.map((component) => ({ component: component.identity, folder: component.folder, testCommand: component.testCommand, dependsOn: component.dependsOn.map(identity) }))
+    declared: declaration.components.map((component) => ({ component: component.identity, folder: component.folder, testCommand: component.testCommand }))
   };
 }
 function componentOf(declaration, file) {
   const normalized = file.replace(/\/$/, "");
-  return declaration.declared.find((component) => inside(normalized, component.folder)) ?? declaration.root;
+  let owner = null;
+  for (const component of declaration.declared) {
+    if (inside(normalized, component.folder) && (owner === null || component.folder.length > owner.folder.length)) owner = component;
+  }
+  return owner ?? declaration.root;
 }
 function underSharedPath(declaration, file) {
   const normalized = file.replace(/\/$/, "");
@@ -219,41 +185,12 @@ function findComponent(declaration, given) {
   const name = parts.at(-1);
   return declaration.components.find((component) => component.name === name) ?? null;
 }
-function localDependencies(declaration, component) {
-  const named = component.dependsOn.map((dependency) => {
-    const parts = dependency.split("/");
-    return parts.length === 1 ? parts[0] : parts[0] === declaration.repository ? parts[1] : null;
-  }).filter((name) => name !== null);
-  return declaration.components.filter((other) => named.includes(other.name));
-}
-function dependencyOrder(declaration) {
-  const placed = /* @__PURE__ */ new Set();
-  const order = [];
-  while (order.length < declaration.components.length) {
-    const next = declaration.components.find((component) => !placed.has(component.identity) && localDependencies(declaration, component).every((dependency) => placed.has(dependency.identity)));
-    if (!next) break;
-    placed.add(next.identity);
-    order.push(next);
-  }
-  return order;
-}
-function dependentsOf(declaration, components) {
-  const reached = new Set(components.map((component) => component.identity));
-  const dependents = /* @__PURE__ */ new Set();
-  const order = dependencyOrder(declaration);
-  for (const component of order) {
-    if (localDependencies(declaration, component).some((dependency) => reached.has(dependency.identity) || dependents.has(dependency.identity))) dependents.add(component.identity);
-  }
-  return order.filter((component) => dependents.has(component.identity));
-}
 export {
   COMPONENT_NAME,
   ComponentError,
   componentOf,
   componentPath,
   configuredCommand,
-  dependencyOrder,
-  dependentsOf,
   findComponent,
   listComponents,
   listsComponents,

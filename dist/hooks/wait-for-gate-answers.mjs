@@ -7,6 +7,8 @@ import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { takeWaitRequest } from "../server/workflow/gate-wait-requests.mjs";
 import { MAIN_AGENT, threadAgent } from "../server/workflow/call-agent.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
+import { answeredKey, localTaker, TAKEN_NOTE, takeGateAnswers, untakenAnswers } from "../server/workflow/gate-takes.mjs";
+import { isSessionLink } from "../server/session/session-links.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 async function readHookInput(input) {
   const chunks = [];
@@ -50,11 +52,17 @@ async function waitForGateAnswers({ input = process.stdin, directory, pollMs, se
     return { decision: "block", reason: ["The person withdrew a question while Prism's wait_for_user_gate call waited after your turn; this is its result.", withdrawnText(result)].join("\n") };
   }
   if (result.status !== "answered") return null;
+  const artifactWait = typeof request.artifact === "string";
+  const named = request.taker && typeof request.taker === "object" ? request.taker : null;
+  const environment = directory ? { ...process.env, PRISM_REVIEW_APP_DIR: path.dirname(directory) } : process.env;
+  const taker = await localTaker(request.projectRoot, { harness: typeof named?.harness === "string" ? named.harness : "Codex", cloud: isSessionLink(named?.cloud) ? named.cloud : null, launched: named?.launched === true, launch: typeof named?.launch === "string" ? named.launch : null, env: environment }).catch(() => null);
+  await takeGateAnswers(request.projectRoot, untakenAnswers(result.answered).map((gate) => answeredKey(gate, artifactWait ? null : request.initiative)), taker, { via: "wait", env: environment }).catch(() => {
+  });
   const lines = [
     "The user answered while Prism's wait_for_user_gate call waited after your turn; this is its result.",
     ...result.answered.map(answerText),
     ...result.waiting.length ? [`Still waiting on: ${result.waiting.join(", ")}.`] : [],
-    typeof request.artifact === "string" ? "Act on each answer; an approval gate needs no resolve, since Prism recorded the answer in the artifact's status record." : "Act on each answer, then remove each answered gate with an update_coordination_state resolve operation for its id."
+    typeof request.artifact === "string" ? "Act on each answer; an approval gate needs no resolve, since Prism recorded the answer in the artifact's status record." : `Act on each answer. ${TAKEN_NOTE}`
   ];
   return { decision: "block", reason: lines.join("\n") };
 }
