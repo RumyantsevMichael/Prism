@@ -66,7 +66,7 @@ export function flakyTests(records, passedCommits) {
 
 const cell = (text) => String(text ?? "").replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
 
-export function flakeReport({ flaky, days, since, attempts, failedAttempts, now }) {
+export function flakeReport({ flaky, days, since, attempts, failedAttempts, now, unread = [] }) {
   const rows = flaky.slice(0, MAX_ROWS).map((entry) =>
     `| ${entry.count} | ${cell(entry.name)} | ${cell(entry.file ?? "")} | ${[...entry.systems].sort().join(", ")} | [${entry.last.at.slice(0, 10)}](${entry.last.url}) | ${cell(entry.last.error)} |`
   );
@@ -76,7 +76,8 @@ export function flakeReport({ flaky, days, since, attempts, failedAttempts, now 
     rows.length
       ? ["| Flakes | Test | File | Systems | Last | Last error |", "| --- | --- | --- | --- | --- | --- |", ...rows].join("\n")
       : "No test flaked in this window.",
-    ...(flaky.length > MAX_ROWS ? [`${flaky.length - MAX_ROWS} more flaky tests are left out.`] : [])
+    ...(flaky.length > MAX_ROWS ? [`${flaky.length - MAX_ROWS} more flaky tests are left out.`] : []),
+    ...(unread.length ? [`The logs of ${unread.length} failed jobs could not be read, so their tests are missing: ${unread.join(" ")}`] : [])
   ].join("\n\n");
 }
 
@@ -99,14 +100,21 @@ function gh(args, input) {
 // A job log holds terminal colour codes, which newer gh releases refuse to print, so the log is fetched directly with GH_TOKEN when there is one.
 async function jobLog(repository, id) {
   if (!process.env.GH_TOKEN) return gh(["api", `repos/${repository}/actions/jobs/${id}/logs`]).replace(/\x1b\[[0-9;]*m/g, "");
+  // The log host sometimes closes the connection mid-download, so a dropped connection is retried like an error status.
   for (let attempt = 1; ; attempt += 1) {
-    const response = await fetch(`https://api.github.com/repos/${repository}/actions/jobs/${id}/logs`, {
-      headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" }
-    });
-    if (response.ok) return (await response.text()).replace(/\x1b\[[0-9;]*m/g, "");
-    if (response.status === 404 || response.status === 410) return "";
-    if (attempt === 3) throw new Error(`The log of job ${id} answered ${response.status}.`);
-    await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+    let failure;
+    try {
+      const response = await fetch(`https://api.github.com/repos/${repository}/actions/jobs/${id}/logs`, {
+        headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" }
+      });
+      if (response.ok) return (await response.text()).replace(/\x1b\[[0-9;]*m/g, "");
+      if (response.status === 404 || response.status === 410) return "";
+      failure = new Error(`The log of job ${id} answered ${response.status}.`);
+    } catch (error) {
+      failure = new Error(`The log of job ${id} could not be read: ${error.cause?.message ?? error.message}.`);
+    }
+    if (attempt === 4) throw failure;
+    await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
   }
 }
 
@@ -129,6 +137,7 @@ async function main() {
   }
   const passedCommits = new Set(runs.filter((run) => run.conclusion === "success").map((run) => run.head_sha));
   const records = [];
+  const unread = [];
   let attempts = 0;
   let failedAttempts = 0;
   for (const run of runs.filter((item) => item.status === "completed")) {
@@ -140,14 +149,23 @@ async function main() {
       // Only a commit that passed can have flaked, so the logs of other failures are not read.
       if (!passedCommits.has(run.head_sha)) continue;
       for (const job of failed) {
-        for (const test of failedTests(await jobLog(repository, job.id))) {
+        let log;
+        try {
+          log = await jobLog(repository, job.id);
+        } catch (error) {
+          // One unreadable log must not cost the whole week's report, so the report names it instead.
+          unread.push(job.html_url);
+          process.stderr.write(`${error.message}\n`);
+          continue;
+        }
+        for (const test of failedTests(log)) {
           records.push({ ...test, os: /windows/i.test(job.name) ? "Windows" : /macos/i.test(job.name) ? "macOS" : "Linux", at: job.completed_at ?? run.updated_at, sha: run.head_sha, url: job.html_url });
         }
       }
     }
   }
   const flaky = flakyTests(records, passedCommits);
-  const report = flakeReport({ flaky, days, since, attempts, failedAttempts, now });
+  const report = flakeReport({ flaky, days, since, attempts, failedAttempts, now, unread });
   if (args.includes("--dry-run")) {
     process.stdout.write(`${report}\n`);
     return;
