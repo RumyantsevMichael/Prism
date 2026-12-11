@@ -52,9 +52,19 @@ if (!process.env.PRISM_NATIVE_ASSET_MANIFEST) {
   process.env.PRISM_NATIVE_ASSET_MANIFEST = path.join(path.dirname(fileURLToPath(import.meta.url)), "native-manifest-unavailable.json");
 }
 
-// Nor does a test process or a server it starts take the host's harness sandbox for its own, so verification reads an unknown
-// sandbox unless a test states one.
-for (const name of ["PRISM_HARNESS_SANDBOX", "SANDBOX_RUNTIME", "CODEX_SANDBOX"]) delete process.env[name];
+// Nor does a test process or a server it starts take the host's harness sandbox or remote reachability markers for its own,
+// so verification reads an unknown sandbox and reviewAppReach reads unknown unless a test states one.
+for (const name of [
+  "PRISM_HARNESS_SANDBOX",
+  "SANDBOX_RUNTIME",
+  "CODEX_SANDBOX",
+  "ANTIGRAVITY_REMOTE",
+  "JETSKI_REMOTE_AGENT",
+  "DEBOX",
+  "DEVBOX",
+  "JULES_SESSION_ID",
+  "ANTIGRAVITY_CONVERSATION_ID"
+]) delete process.env[name];
 
 const key = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
 if (!process.env.PRISM_TEST_PATH_GUARDED) {

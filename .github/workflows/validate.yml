@@ -392,6 +392,58 @@ jobs:
             }
             if (!isObj(server.tools) || !isObj(server.tools.wait_for_user_gate) || server.tools.wait_for_user_gate.background !== "always") {
               fail("mcp_config.json prism-review.tools.wait_for_user_gate.background must be \"always\".");
+            }
+
+            // Root hooks.json strict schema check (flat SessionStart/PreInvocation/Stop, grouped PreToolUse/PostToolUse)
+            const agyHooks = JSON.parse(fs.readFileSync("hooks.json", "utf8"));
+            if (!isObj(agyHooks) || JSON.stringify(Object.keys(agyHooks)) !== JSON.stringify(["prism"]) || !isObj(agyHooks.prism)) {
+              fail("hooks.json must contain only the prism hook specification object.");
+            }
+            const flatEvents = ["SessionStart", "PreInvocation", "Stop"];
+            const groupedEvents = ["PreToolUse", "PostToolUse"];
+            const allowedEvents = new Set([...flatEvents, ...groupedEvents]);
+            for (const event of Object.keys(agyHooks.prism)) {
+              if (!allowedEvents.has(event)) fail("hooks.json prism has unexpected event: " + event);
+            }
+            const runHooksSrc = fs.existsSync("src/hooks/run-hooks.mts") ? "src/hooks/run-hooks.mts" : "dist/hooks/run-hooks.mjs";
+            const knownRunHooks = new Set(fs.readFileSync(runHooksSrc, "utf8").match(/new Set\(\[([^\]]*)\]\)/)[1].match(/"[a-z-]+"/g).map(s => JSON.parse(s)));
+            const checkHandler = (handler, where) => {
+              if (!isObj(handler)) fail(where + " handler must be an object.");
+              for (const k of Object.keys(handler)) {
+                if (!["type", "command", "timeout"].includes(k)) fail(where + " handler has unsupported field: " + k);
+              }
+              if (handler.type !== "command") fail(where + " handler type must be command.");
+              if (typeof handler.command !== "string") fail(where + " handler missing command.");
+              const group = /^node \.\/dist\/hooks\/run-hooks\.mjs((?: [a-z-]+)+)$/.exec(handler.command);
+              if (group) {
+                for (const name of group[1].trim().split(" ")) {
+                  if (!knownRunHooks.has(name)) fail(where + " references unknown run-hooks target: " + name);
+                }
+                if (!fs.existsSync("dist/hooks/run-hooks.mjs")) fail("Missing built dist/hooks/run-hooks.mjs");
+              } else {
+                const single = /^node \.\/dist\/hooks\/([a-z-]+)\.mjs$/.exec(handler.command);
+                if (!single) fail(where + " handler command must use relative ./dist/hooks/... path, got: " + handler.command);
+                if (!fs.existsSync("dist/hooks/" + single[1] + ".mjs")) fail("Missing built script for " + where + ": " + handler.command);
+              }
+            };
+            for (const event of flatEvents) {
+              const list = agyHooks.prism[event];
+              if (!Array.isArray(list) || list.length === 0) fail("hooks.json prism." + event + " must be a non-empty flat handler array.");
+              for (const handler of list) checkHandler(handler, event);
+            }
+            for (const event of groupedEvents) {
+              const groups = agyHooks.prism[event];
+              if (!Array.isArray(groups) || groups.length === 0) fail("hooks.json prism." + event + " must be a non-empty matcher array.");
+              for (const g of groups) {
+                if (!isObj(g) || typeof g.matcher !== "string" || !Array.isArray(g.hooks) || g.hooks.length === 0) {
+                  fail("hooks.json prism." + event + " entries must be { matcher, hooks } objects.");
+                }
+                for (const k of Object.keys(g)) {
+                  if (k !== "matcher" && k !== "hooks") fail("hooks.json prism." + event + " group has unsupported field: " + k);
+                }
+                try { new RegExp(g.matcher); } catch { fail("hooks.json prism." + event + " has invalid regex matcher: " + g.matcher); }
+                for (const handler of g.hooks) checkHandler(handler, event);
+              }
             }'
 
       # main holds no built runtime, so a catalog entry that installs this repository would install a plugin that cannot start.

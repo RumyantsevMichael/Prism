@@ -34,10 +34,113 @@ async function readInput() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** Whether a parsed hook payload came from Antigravity's camelCase protojson contract. */
+export function isAntigravityHookInput(value: unknown): value is Record<string, any> {
+  return Boolean(
+    value
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && typeof (value as any).hookEventName === "string"
+    && typeof (value as any).conversationId === "string"
+  );
+}
+
+/** The raw Antigravity hook event name from serialized stdin JSON, or null for non-Antigravity inputs. */
+export function antigravityEventOf(input: string): string | null {
+  try {
+    const value = JSON.parse(input);
+    return isAntigravityHookInput(value) ? value.hookEventName : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalizes an Antigravity camelCase hook payload into Prism's snake_case hook fields while keeping raw Antigravity fields intact.
+ * Non-Antigravity inputs are returned unchanged.
+ */
+export function normalizeHookInput<T>(raw: T): T & Record<string, any> {
+  if (!isAntigravityHookInput(raw)) return raw as any;
+  const invocationNum = typeof raw.invocationNum === "number" ? raw.invocationNum : null;
+  const hookEventName = raw.hookEventName === "PreInvocation"
+    ? (raw.invocationNum === 0 ? "UserPromptSubmit" : "PreInvocation")
+    : raw.hookEventName;
+  const cwd = typeof raw.cwd === "string" && raw.cwd.trim()
+    ? raw.cwd
+    : (Array.isArray(raw.workspacePaths) && typeof raw.workspacePaths[0] === "string" && raw.workspacePaths[0].trim()
+      ? raw.workspacePaths[0]
+      : undefined);
+  const normalized: Record<string, any> = {
+    ...raw,
+    antigravity: true,
+    antigravity_event: raw.hookEventName,
+    invocation_num: invocationNum,
+    hook_event_name: hookEventName,
+    session_id: raw.conversationId
+  };
+  if (raw.hookEventName === "SessionStart") {
+    normalized.source = typeof raw.source === "string" && raw.source.trim() ? raw.source : "startup";
+  }
+  if (cwd !== undefined) normalized.cwd = cwd;
+  if (typeof raw.lastUserInput === "string") normalized.prompt = raw.lastUserInput;
+  if (raw.toolCall && typeof raw.toolCall === "object") {
+    if (typeof raw.toolCall.name === "string") normalized.tool_name = raw.toolCall.name;
+    if (raw.toolCall.args !== undefined) normalized.tool_input = raw.toolCall.args;
+    if (typeof raw.toolCall.id === "string") normalized.tool_use_id = raw.toolCall.id;
+  }
+  if (Object.hasOwn(raw, "continuationActive")) normalized.stop_hook_active = raw.continuationActive === true;
+  if (typeof raw.modelName === "string" && raw.modelName.trim()) normalized.model = raw.modelName.trim();
+  if (typeof raw.transcriptPath === "string" && raw.transcriptPath.trim()) normalized.transcript_path = raw.transcriptPath;
+  return normalized as any;
+}
+
+/** Serializes internal Prism hook JSON output into strict Antigravity protojson with zero unknown fields. */
+export function formatAntigravityOutput(event: string, rawText: string): string {
+  let parsed: any = null;
+  if (rawText && rawText.trim()) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (event === "SessionStart" || event === "PreInvocation" || event === "PostInvocation") {
+    if (Array.isArray(parsed?.injectSteps) && parsed.injectSteps.length > 0) {
+      return `${JSON.stringify({ injectSteps: parsed.injectSteps })}\n`;
+    }
+    const context = typeof parsed?.hookSpecificOutput?.additionalContext === "string"
+      ? parsed.hookSpecificOutput.additionalContext
+      : (typeof parsed?.additionalContext === "string" ? parsed.additionalContext : "");
+    if (context.trim()) {
+      return `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] })}\n`;
+    }
+    return "{}\n";
+  }
+  if (event === "PreToolUse") {
+    const decision = parsed?.hookSpecificOutput?.permissionDecision ?? parsed?.decision;
+    if (decision === "deny") {
+      const reason = typeof parsed?.hookSpecificOutput?.permissionDecisionReason === "string"
+        ? parsed.hookSpecificOutput.permissionDecisionReason
+        : (typeof parsed?.reason === "string" ? parsed.reason : "");
+      return `${JSON.stringify(reason ? { decision: "deny", reason } : { decision: "deny" })}\n`;
+    }
+    return `${JSON.stringify({ decision: "allow" })}\n`;
+  }
+  if (event === "Stop") {
+    if (parsed?.decision === "block" || parsed?.decision === "continue") {
+      const reason = typeof parsed?.reason === "string" ? parsed.reason : "";
+      return `${JSON.stringify(reason ? { decision: "continue", reason } : { decision: "continue" })}\n`;
+    }
+    return "{}\n";
+  }
+  return "{}\n";
+}
+
 function eventOf(input: string) {
   try {
     const value = JSON.parse(input);
-    return typeof value?.hook_event_name === "string" ? value.hook_event_name : null;
+    if (typeof value?.hook_event_name === "string") return value.hook_event_name;
+    return typeof value?.hookEventName === "string" ? value.hookEventName : null;
   } catch {
     return null;
   }
@@ -47,6 +150,7 @@ function hostSessionOf(input: string) {
   try {
     const value = JSON.parse(input);
     if (typeof value?.session_id === "string" && value.session_id) return value.session_id;
+    if (typeof value?.conversationId === "string" && value.conversationId) return value.conversationId;
   } catch {}
   return process.env.CLAUDE_CODE_SESSION_ID || null;
 }
@@ -63,15 +167,24 @@ async function finish(stdout: string, stderr: string, exitCode: number) {
 }
 
 /** Runs a hook command: relayed to the personal server, or here when the server started it, when it is turned off, or apart. */
-export async function runHookCommand(hook: string, main: (input: NodeJS.ReadableStream) => Promise<unknown>) {
-  if (personalContext || reviewAppDisabled()) {
-    await main(process.stdin);
-    return;
-  }
+export async function runHookCommand(
+  hook: string,
+  main: (input: NodeJS.ReadableStream) => Promise<unknown>,
+  textOf?: (input: NodeJS.ReadableStream) => Promise<string>
+) {
   const input = await readInput();
-  const answer = await relayed(input, [{ hook, args: process.argv.slice(2) }]);
-  if (answer) {
-    await finish(answer.stdout, answer.stderr, answer.exitCode);
+  const agyEvent = antigravityEventOf(input);
+  if (!personalContext && !reviewAppDisabled()) {
+    const answer = await relayed(input, [{ hook, args: process.argv.slice(2) }]);
+    if (answer) {
+      const stdout = agyEvent ? formatAntigravityOutput(agyEvent, answer.stdout) : answer.stdout;
+      await finish(stdout, answer.stderr, answer.exitCode);
+      return;
+    }
+  }
+  if (agyEvent) {
+    const raw = textOf ? await textOf(Readable.from([input])).catch(() => "") : "";
+    await written(process.stdout, formatAntigravityOutput(agyEvent, raw));
     return;
   }
   await main(Readable.from([input]));
@@ -88,7 +201,9 @@ export async function runHookGroup(hooks: string[], textOf: (hook: string, input
     const { configureRecordSync } = await import("./workflow/record-store-sync.mjs");
     configureRecordSync({ pullOnRead: false });
     const texts = await Promise.all(hooks.map((hook) => textOf(hook, Readable.from([input])).catch(() => "")));
-    await finish(joinHookOutputs(texts), "", 0);
+    const joined = joinHookOutputs(texts);
+    const agyEvent = antigravityEventOf(input);
+    await finish(agyEvent ? formatAntigravityOutput(agyEvent, joined) : joined, "", 0);
   };
   if (personalContext || reviewAppDisabled()) {
     await here(await readInput());
@@ -97,7 +212,9 @@ export async function runHookGroup(hooks: string[], textOf: (hook: string, input
   const input = await readInput();
   const answer = await relayed(input, [{ hook: "run-hooks", args: hooks }], hooks.map((hook) => ({ hook, args: [] })));
   if (answer) {
-    await finish(answer.stdout, answer.stderr, answer.exitCode);
+    const agyEvent = antigravityEventOf(input);
+    const stdout = agyEvent ? formatAntigravityOutput(agyEvent, answer.stdout) : answer.stdout;
+    await finish(stdout, answer.stderr, answer.exitCode);
     return;
   }
   await here(input);
@@ -181,6 +298,7 @@ export function joinHookOutputs(texts: string[]) {
   const contexts: string[] = [];
   const blocks: string[] = [];
   const denials: string[] = [];
+  const injectSteps: any[] = [];
   let specific: any = null;
   for (const object of objects) {
     for (const [key, value] of Object.entries(object)) {
@@ -193,6 +311,8 @@ export function joinHookOutputs(texts: string[]) {
           else if (name === "permissionDecisionReason") { if (output.permissionDecision === "deny" && typeof field === "string") denials.push(field); }
           else if (!Object.hasOwn(specific, name)) specific[name] = field;
         }
+      } else if (key === "injectSteps" && Array.isArray(value)) {
+        injectSteps.push(...value);
       } else if (key === "decision") {
         if (value === "block") { joined.decision = "block"; if (typeof object.reason === "string") blocks.push(object.reason); }
         else if (!Object.hasOwn(joined, "decision")) joined.decision = value;
@@ -206,6 +326,7 @@ export function joinHookOutputs(texts: string[]) {
   if (contexts.length) specific.additionalContext = contexts.join("\n\n");
   if (denials.length) specific.permissionDecisionReason = denials.join("\n");
   if (blocks.length) joined.reason = blocks.join("\n");
+  if (injectSteps.length) joined.injectSteps = injectSteps;
   if (specific) joined.hookSpecificOutput = specific;
   return `${JSON.stringify(joined)}\n`;
 }

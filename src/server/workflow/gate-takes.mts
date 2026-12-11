@@ -37,10 +37,12 @@ export async function callTaker(projectRoot: string, env: NodeJS.ProcessEnv = pr
   return localTaker(projectRoot, { harness: context.harness, cloud: context.cloud, launched: context.launch !== null, launch: context.launch ?? namedLaunch(env), env });
 }
 
-/** The session of a hook input: Codex when the input names a turn, Claude Code otherwise, with the cloud link and launch its environment names. */
+/** The session of a hook input: Antigravity when normalized or camelCase Antigravity fields are present, Codex when the input names a turn, Claude Code otherwise, with the cloud link and launch its environment names. */
 // machineEnv names the review app folder that holds this machine's id, when it differs from the hook's environment.
 export function hookTaker(projectRoot: string, hookInput: any, env: NodeJS.ProcessEnv = process.env, machineEnv: NodeJS.ProcessEnv = env) {
-  const harness = typeof hookInput?.turn_id === "string" && hookInput.turn_id ? "Codex" : "Claude Code";
+  const harness = hookInput?.antigravity === true || (typeof hookInput?.conversationId === "string" && typeof hookInput?.hookEventName === "string")
+    ? "Antigravity"
+    : (typeof hookInput?.turn_id === "string" && hookInput.turn_id ? "Codex" : "Claude Code");
   return localTaker(projectRoot, { harness, cloud: environmentSessionLink(env), launched: false, launch: namedLaunch(env), env: machineEnv });
 }
 

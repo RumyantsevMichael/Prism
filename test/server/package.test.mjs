@@ -131,9 +131,10 @@ test("declares a valid Antigravity plugin manifest in version lockstep with Clau
   }
 });
 
-test("includes Antigravity manifest and MCP config in release packages, dev marketplaces, and plugin copies", async (context) => {
+test("includes Antigravity manifest, MCP config, and hooks.json in release packages, dev marketplaces, and plugin copies", async (context) => {
   assert.ok(PACKAGE_ENTRIES.includes(".antigravity-plugin"));
   assert.ok(PACKAGE_ENTRIES.includes("mcp_config.json"));
+  assert.ok(PACKAGE_ENTRIES.includes("hooks.json"));
 
   const scratch = await mkdtemp(path.join(os.tmpdir(), "prism-antigravity-pkg-"));
   removeLast(context, scratch);
@@ -146,6 +147,7 @@ test("includes Antigravity manifest and MCP config in release packages, dev mark
   for (const file of [
     ".antigravity-plugin/plugin.json",
     "mcp_config.json",
+    "hooks.json",
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
     ".codex-plugin/plugin.json",
@@ -179,18 +181,22 @@ test("includes Antigravity manifest and MCP config in release packages, dev mark
   await buildPackage({ checkout, out: pkgOut, repository: "example/prism", tag: "v1.2.3", metadata });
   const repoManifest = await json(".antigravity-plugin/plugin.json");
   const repoMcp = await json("mcp_config.json");
+  const repoHooks = await json("hooks.json");
   assert.deepEqual(JSON.parse(await readFile(path.join(pkgOut, ".antigravity-plugin/plugin.json"), "utf8")), repoManifest);
   assert.deepEqual(JSON.parse(await readFile(path.join(pkgOut, "mcp_config.json"), "utf8")), repoMcp);
+  assert.deepEqual(JSON.parse(await readFile(path.join(pkgOut, "hooks.json"), "utf8")), repoHooks);
   await assert.rejects(access(path.join(pkgOut, ".mcp.json")), { code: "ENOENT" });
   await assert.rejects(access(path.join(pkgOut, "bin")), { code: "ENOENT" });
 
   const devMarketplace = await writeDevMarketplace(path.join(scratch, "dev-marketplace"), checkout);
   assert.deepEqual(JSON.parse(await readFile(path.join(devMarketplace, "prism/.antigravity-plugin/plugin.json"), "utf8")), repoManifest);
   assert.deepEqual(JSON.parse(await readFile(path.join(devMarketplace, "prism/mcp_config.json"), "utf8")), repoMcp);
+  assert.deepEqual(JSON.parse(await readFile(path.join(devMarketplace, "prism/hooks.json"), "utf8")), repoHooks);
 
   const copied = await pluginCopy(context, "9.9.9");
   assert.equal(JSON.parse(await readFile(path.join(copied, ".antigravity-plugin/plugin.json"), "utf8")).version, "9.9.9");
   assert.deepEqual(JSON.parse(await readFile(path.join(copied, "mcp_config.json"), "utf8")), repoMcp);
+  assert.deepEqual(JSON.parse(await readFile(path.join(copied, "hooks.json"), "utf8")), repoHooks);
 });
 
 test("packages compatible capacity and trace hooks at the default plugin path", async () => {
@@ -257,4 +263,48 @@ test("packages compatible capacity and trace hooks at the default plugin path", 
     "0.163.0",
     "0.155.0-alpha.9.2"
   ]);
+});
+
+test("packages valid native Antigravity hooks.json at plugin root", async () => {
+  const manifest = await json("hooks.json");
+  assert.deepEqual(Object.keys(manifest), ["prism"]);
+  const prism = manifest.prism;
+  assert.deepEqual(Object.keys(prism).sort(), ["PostToolUse", "PreInvocation", "PreToolUse", "SessionStart", "Stop"]);
+  const flatEvents = ["SessionStart", "PreInvocation", "Stop"];
+  const groupedEvents = ["PreToolUse", "PostToolUse"];
+  const knownRunHooks = new Set(
+    (await readFile(new URL("../../src/hooks/run-hooks.mts", import.meta.url), "utf8"))
+      .match(/new Set\(\[([^\]]*)\]\)/)[1]
+      .match(/"[a-z-]+"/g)
+      .map((name) => JSON.parse(name))
+  );
+  const checkHandler = async (handler, event) => {
+    for (const key of Object.keys(handler)) assert.ok(["type", "command", "timeout"].includes(key), `${event}: unexpected ${key}`);
+    assert.equal(handler.type, "command");
+    assert.equal(Object.hasOwn(handler, "statusMessage"), false);
+    assert.equal(Object.hasOwn(handler, "additionalContextLimit"), false);
+    const group = /^node \.\/dist\/hooks\/run-hooks\.mjs((?: [a-z-]+)+)$/.exec(handler.command);
+    if (group) {
+      for (const hook of group[1].trim().split(" ")) assert.ok(knownRunHooks.has(hook), `${event}: unknown ${hook}`);
+      await access(new URL("../../src/hooks/run-hooks.mts", import.meta.url));
+      return;
+    }
+    const single = /^node \.\/dist\/hooks\/([a-z-]+)\.mjs$/.exec(handler.command);
+    assert.ok(single, `${event}: command must use relative ./dist/hooks/... path: ${handler.command}`);
+    await access(new URL(`../../src/hooks/${single[1]}.mts`, import.meta.url));
+  };
+  for (const event of flatEvents) {
+    assert.ok(Array.isArray(prism[event]) && prism[event].length > 0, event);
+    for (const handler of prism[event]) await checkHandler(handler, event);
+  }
+  for (const event of groupedEvents) {
+    assert.ok(Array.isArray(prism[event]) && prism[event].length > 0, event);
+    for (const group of prism[event]) {
+      assert.deepEqual(Object.keys(group).sort(), ["hooks", "matcher"]);
+      assert.equal(typeof group.matcher, "string");
+      assert.doesNotThrow(() => new RegExp(group.matcher), `${event}: invalid regex matcher ${group.matcher}`);
+      assert.ok(Array.isArray(group.hooks) && group.hooks.length > 0);
+      for (const handler of group.hooks) await checkHandler(handler, event);
+    }
+  }
 });

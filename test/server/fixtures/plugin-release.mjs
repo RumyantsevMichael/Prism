@@ -13,7 +13,7 @@ import { defer, removeLast } from "./teardown.mjs";
 // personal server, an MCP relay, a hook relay, or the prism command of that release beside the checkout's own.
 
 export const CHECKOUT = fileURLToPath(new URL("../../../", import.meta.url));
-const COPIED = ["dist", "vendor", "skills", ".claude-plugin", ".codex-plugin", ".antigravity-plugin", "mcp_config.json"];
+const COPIED = ["dist", "vendor", "skills", ".claude-plugin", ".codex-plugin", ".antigravity-plugin", "mcp_config.json", "hooks.json"];
 
 /** Copies the built plugin into a private folder, names `release` in every manifest, and adds each hook command of `hooks` by name. */
 export async function pluginCopy(context, release, { hooks = {} } = {}) {
