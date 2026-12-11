@@ -17,10 +17,10 @@ import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-forma
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
 import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, runGit, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
-import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withCallSessionHolder, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
 import { launchHost } from "./session/launched-sessions.mjs";
-import { readAgentModel } from "./session/agent-models.mjs";
+import { readAgentModel, writeAgentModel } from "./session/agent-models.mjs";
 import { planRepositoryContext } from "./repository-intelligence/repository-intelligence.mjs";
 import {
   listRepositoryIntelligenceProviders,
@@ -76,7 +76,7 @@ import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, cha
 import { coordinationResolutions } from "./workflow/gate-resolutions.mjs";
 import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
-import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
+import { callAgent, callAgentRole, claimAntigravityCallTicket, currentAntigravityCallTicket, currentCallAgent, toolUseRecorded, withAntigravityCallTicket, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
 import { nativeSemanticRuntime } from "./repository-intelligence/native-semantic-runtime.mjs";
 import { acpLaunch, acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
@@ -170,7 +170,8 @@ async function requestedProjectRoot(argumentsValue: any) {
   ) {
     throw projectRootRefusal("The projectRoot argument must be an absolute path.");
   }
-  const projectRoot = hasSuppliedProjectRoot ? argumentsValue.projectRoot : hostProjectRoot;
+  const ticketRoot = currentAntigravityCallTicket()?.cwd ?? undefined;
+  const projectRoot = hasSuppliedProjectRoot ? argumentsValue.projectRoot : (hostProjectRoot || ticketRoot);
   if (!projectRoot) {
     throw projectRootRefusal("The projectRoot argument is required when the host does not provide a project root.");
   }
@@ -267,11 +268,12 @@ async function requestedGroup(argumentsValue: any, projectRoot: string) {
  * The checked facts of one tool call, run inside the call's session: Prism's Claude Code hook recorded its tool use, Prism's session-facts hook
  * saw the Codex session its metadata names, and the launch that PRISM_LAUNCH names; harness gives the one harness they agree on, or null.
  */
-async function callFacts(meta: any) {
+async function callFacts(meta: any, ticket: any = currentAntigravityCallTicket()) {
   const claudeCode = (await toolUseRecorded(meta).catch(() => false)) ? "claude-code" : null;
   const session = callSessionId(meta);
   const codex = session && (await codexSessionSeen(holderOf(session)).catch(() => false)) ? "codex" : null;
-  return { harness: async (root: string, initiative: string | null) => agreedHarness([claudeCode, codex, await launchHost({ projectRoot: root, initiative })]) };
+  const antigravity = ticket ? "antigravity" : null;
+  return { harness: async (root: string, initiative: string | null) => agreedHarness([claudeCode, codex, antigravity, await launchHost({ projectRoot: root, initiative })]) };
 }
 
 // A session that fell back to its own review server tells the agent, so two review pages for one project reach the user as a known cause.
@@ -700,11 +702,14 @@ async function withRecordStore(projectRoot: string, value: any) {
  * host session id, which Claude Code gives in the server's environment and Codex in each call's metadata, the cloud session the
  * environment names, and the launch PRISM_LAUNCH names.
  */
-function gateAsker(metadata: any) {
+function gateAsker(metadata: any, ticket: any = currentAntigravityCallTicket()) {
+  const launch = typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
+  if (ticket) {
+    return { harness: "Antigravity", host: "antigravity", sessionId: ticket.rootConversationId, cloud: environmentSessionLink(), launch };
+  }
   const host = clientHost();
   const label = HOSTS.find((entry) => entry.host === host)?.label ?? clientHarness;
   const sessionId = host === "claude-code" ? (process.env.CLAUDE_CODE_SESSION_ID?.trim() || null) : host === "codex" ? callSessionId(metadata) : null;
-  const launch = typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
   return { harness: label, host, sessionId, cloud: environmentSessionLink(), launch };
 }
 
@@ -1653,18 +1658,25 @@ input.on("line", async (line) => {
       callsInProgress.add(request.id);
       const meta = request.params?._meta;
       const { name } = request.params ?? {};
+      const rawArguments = request.params?.arguments && typeof request.params.arguments === "object" ? request.params.arguments : {};
+      const antigravityTicket = !meta?.["claudecode/toolUseId"] && !callSessionId(meta)
+        ? await claimAntigravityCallTicket({ toolName: name, args: rawArguments }).catch(() => null)
+        : null;
       // A run's scoped server takes every call's project from the launch, so the notes and person changes of the call name it too.
-      const argumentsValue = await scopedArguments(request.params?.arguments);
+      const argumentsValue = await withAntigravityCallTicket(antigravityTicket, () => scopedArguments(request.params?.arguments));
       callNames.set(request.id, name);
       const started = performance.now(), done = log.doing(`call:${request.id}`, String(name));
       const call = toolCallContext();
-      const value: any = await withToolCall(call, () => withGateAsker(gateAsker(meta), () => withCallSession(meta, async () => {
+      const value: any = await withToolCall(call, () => withAntigravityCallTicket(antigravityTicket, () => withGateAsker(gateAsker(meta, antigravityTicket), () => withCallSessionHolder(antigravityTicket?.rootConversationId, () => withCallSession(meta, async () => {
+        if (antigravityTicket && !antigravityTicket.isSubagent && antigravityTicket.modelName) {
+          await writeAgentModel({ holder: holderOf(antigravityTicket.rootConversationId), model: antigravityTicket.modelName }).catch(() => {});
+        }
         const agent = await callAgent(meta).catch(() => undefined);
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
-        const facts = await callFacts(meta);
+        const facts = await callFacts(meta, antigravityTicket);
         return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id))))))));
-      }))).finally(done);
+      }))))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // Notes delivered to the session are recorded delivered right before the result that carries them is written, once nothing but the write is left,
       // so whoever reads that result already finds them delivered; every way out before that leaves them for the session's next result.

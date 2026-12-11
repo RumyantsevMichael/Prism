@@ -8,16 +8,16 @@ import { hostDefinition } from "./launch-hosts.mjs";
 // The harness an agent runs in, taken only from facts Prism checks: Prism's own Claude Code hook saw the call's tool use, Prism's session-facts
 // hook saw the call's Codex session, or the server runs in a session Prism launched. The name an MCP client gives itself never names one.
 // A claim records the harness by its identifier in Prism's list of hosts, and views name it by the label that list gives it on this machine.
-export const HARNESS_PATTERN = /^(claude-code|codex|acp-[a-z0-9][a-z0-9-]{0,39})$/;
+export const HARNESS_PATTERN = /^(claude-code|codex|antigravity|acp-[a-z0-9][a-z0-9-]{0,39})$/;
 export const isHarness = (value: unknown): value is string => typeof value === "string" && HARNESS_PATTERN.test(value);
 
 /** The label of a harness identifier in Prism's list of hosts on this machine, or the identifier itself when the list does not name it; null for no harness. */
 export function harnessLabel(harness: unknown, env: NodeJS.ProcessEnv = process.env) {
   if (!isHarness(harness)) return null;
   try {
-    return hostDefinition(harness, env)?.label ?? harness;
+    return hostDefinition(harness, env)?.label ?? (harness === "antigravity" ? "Antigravity" : harness);
   } catch {
-    return harness;
+    return harness === "antigravity" ? "Antigravity" : harness;
   }
 }
 

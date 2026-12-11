@@ -45,7 +45,17 @@ async function approvalGates(projectRoot: string, session: string, environment: 
 export async function keepQuestionsInGates({ input = process.stdin, environment = process.env, directory }: any = {}) {
   const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
   if (hookInput.hook_event_name && hookInput.hook_event_name !== "PreToolUse") return null;
-  const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: hookInput.session_id });
+  let sessionId = hookInput.session_id;
+  if (hookInput.antigravity && typeof hookInput.conversationId === "string" && hookInput.conversationId.trim()) {
+    const { antigravityLinkDirectory, resolvePendingAntigravitySpawn } = await import("../server/workflow/call-agent.mjs");
+    const link = await resolvePendingAntigravitySpawn({
+      childConversationId: hookInput.conversationId,
+      workspacePaths: hookInput.workspacePaths,
+      directory: antigravityLinkDirectory({ ...process.env, ...environment })
+    }).catch(() => null);
+    if (link?.rootConversationId) sessionId = link.rootConversationId;
+  }
+  const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: sessionId });
   if (!session) return null;
   const folder = typeof hookInput.cwd === "string" && path.isAbsolute(hookInput.cwd) ? hookInput.cwd : environment.CLAUDE_PROJECT_DIR;
   if (!folder) return null;

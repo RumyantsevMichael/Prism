@@ -161,7 +161,7 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
       });
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");
-    const sessionId = context.host === "claude-code" || context.host === "codex" ? context.sessionId : null;
+    const sessionId = context.host === "claude-code" || context.host === "codex" || context.host === "antigravity" ? context.sessionId : null;
     // Each target keeps the initiative its own gate names: an initiative's gate its initiative, an artifact's gate the one it serves or none.
     const byInitiative = new Map<string | null, string[]>();
     for (const key of keys) {

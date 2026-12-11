@@ -69,7 +69,17 @@ export async function recordSessionFacts({
   }
   // A capture of the session's main agent that names a model notes it for the claims that agent takes; a sub-agent's input is refused above and records no capture.
   const model = capture.record?.host?.model ?? (hookInput.antigravity && typeof hookInput.model === "string" ? hookInput.model : null);
-  if (model && !hookInput.agent_id && typeof hookInput.session_id === "string" && hookInput.session_id.trim()) {
+  let antigravitySubagent = false;
+  if (hookInput.antigravity) {
+    const { antigravityLinkDirectory, resolvePendingAntigravitySpawn } = await import("../server/workflow/call-agent.mjs");
+    const link = await resolvePendingAntigravitySpawn({
+      childConversationId: hookInput.conversationId,
+      workspacePaths: hookInput.workspacePaths,
+      directory: antigravityLinkDirectory({ ...process.env, ...environment })
+    }).catch(() => null);
+    antigravitySubagent = link?.isSubagent === true;
+  }
+  if (model && !hookInput.agent_id && !antigravitySubagent && typeof hookInput.session_id === "string" && hookInput.session_id.trim()) {
     await writeAgentModel({ holder: holderOf(hookInput.session_id), model, directory: agentModelDirectory({ ...process.env, ...environment }) }).catch(() => {});
   }
   // A Codex hook input that the Codex adapter captured notes its session, so a call whose metadata names that session records the harness codex.

@@ -57,6 +57,15 @@ export async function offerPrism({ input = process.stdin, environment = process.
   const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
   if (hookInput.hook_event_name !== "SessionStart" || !NEW_CONVERSATION.has(hookInput.source)) return null;
   if (nonempty(hookInput.agent_id)) return null;
+  if (hookInput.antigravity) {
+    const { antigravityLinkDirectory, resolvePendingAntigravitySpawn } = await import("../server/workflow/call-agent.mjs");
+    const link = await resolvePendingAntigravitySpawn({
+      childConversationId: hookInput.conversationId,
+      workspacePaths: hookInput.workspacePaths,
+      directory: antigravityLinkDirectory({ ...process.env, ...environment })
+    }).catch(() => null);
+    if (link?.isSubagent) return null;
+  }
   // Prism's own headless runs and anyone who wants no offer set PRISM_SESSION_OFFER=off.
   if (/^off$/i.test(nonempty(environment.PRISM_SESSION_OFFER) ?? "")) return null;
   const directory = nonempty(hookInput.cwd) && path.isAbsolute(hookInput.cwd) ? hookInput.cwd : nonempty(environment.CLAUDE_PROJECT_DIR);
