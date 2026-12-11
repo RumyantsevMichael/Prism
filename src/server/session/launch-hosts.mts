@@ -517,7 +517,7 @@ export function resumeCommandOf(host: string, hostSessionId: unknown, env: NodeJ
 export function strippedEnvironment(env: NodeJS.ProcessEnv) {
   const result: NodeJS.ProcessEnv = { ...env };
   for (const name of [...STRIPPED_VARIABLES, MIGRATION_SCOPE_VARIABLE, MIGRATION_PROJECT_VARIABLE]) delete result[name];
-  for (const name of Object.keys(result)) if (GIT_SETTING.test(name) || name === STORE_GIT_VARIABLE) delete result[name];
+  for (const name of Object.keys(result)) if (GIT_SETTING.test(name) || name === "GIT_CONFIG_PARAMETERS" || name === STORE_GIT_VARIABLE) delete result[name];
   return result;
 }
 
