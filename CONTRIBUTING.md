@@ -1,6 +1,6 @@
 # Contributing to prism
 
-prism is a Claude Code and Codex plugin whose workflow behavior is almost entirely prompts.
+prism is a Claude Code, Codex, and Antigravity plugin whose workflow behavior is almost entirely prompts.
 It also includes a Node.js MCP review server and a vendored browser renderer.
 A change to Markdown changes agent behavior at task time.
 
@@ -52,6 +52,8 @@ The maintainer's own pull requests and bot pull requests are exempt, because the
   marketplace.json   # Claude marketplace
 .codex-plugin/
   plugin.json        # Codex plugin manifest
+.antigravity-plugin/
+  plugin.json        # Antigravity plugin manifest
 .agents/plugins/
   marketplace.json   # Codex marketplace
 .agents/skills/      # skills for developing Prism itself, linked from .claude/skills/
@@ -72,12 +74,15 @@ docs/                # user guide, feature files, and the Skill Definition Markd
 vendor/plantuml/     # pinned MIT PlantUML browser runtime
 .claude-mcp.json     # Claude MCP server definition
 .codex-mcp.json      # native Codex MCP server definition
+mcp_config.json      # Antigravity MCP server definition
+hooks.json           # Antigravity protojson hooks configuration
 ```
 
 Only the Claude manifests live in `.claude-plugin/`.
 Only the Codex manifest lives in `.codex-plugin/`.
+Only the Antigravity manifest lives in `.antigravity-plugin/`.
 Shared components such as `skills/`, `hooks/`, and assets stay at the repository root.
-Putting a shared component inside either manifest directory breaks one or both packages.
+Putting a shared component inside any manifest directory breaks one or more packages.
 Do not name the Claude MCP definition `.mcp.json`.
 Claude Code also reads a root `.mcp.json` as project config when a session runs in this repository.
 That project server has no `${CLAUDE_PLUGIN_ROOT}` value, so it fails to start.
@@ -127,6 +132,15 @@ It copies rather than links, because Claude Code does not run the hooks of a plu
 After package changes, run it again, then run `codex plugin add prism@prism` again and restart Codex.
 Codex `0.147.0` or later is required.
 
+Load the working tree into Antigravity from a built checkout:
+
+```bash
+agy plugin validate . --json
+agy plugin install path/to/prism
+```
+
+Run `agy plugin install` again after changing `dist/`, `skills/`, `mcp_config.json`, or `hooks.json` so Antigravity picks up the updated copy.
+
 ## Validation
 
 ```bash
@@ -143,13 +157,14 @@ Run both checks before opening a pull request.
 CI then calls a Prism record tool through real Claude Code and Codex CLIs, with a remote record store, and needs no model or API key:
 
 ```bash
-node scripts/host-smoke.mjs            # every check; pass claude, codex, or codex-turn for one
+node scripts/host-smoke.mjs            # every check; pass claude, codex, codex-turn, or antigravity
 ```
 
 Codex calls the tool through its app server, and Claude Code runs one print-mode turn against a scripted local Messages API.
 The `codex-turn` check runs one `codex exec` turn of a code-mode model against a scripted local Responses API, after trusting Prism's hooks with the hashes that the app server's `hooks/list` reports.
 It proves that the hooks run, that the first Prism call in a session resolves capacity, and that a Prism call naming an initiative is linked to that initiative's run cost.
 It runs on the latest Codex, which CI installs beside the oldest supported one and passes as `CODEX_BIN`, so a Codex release that breaks Prism fails CI.
+The optional `antigravity` smoke check validates `.antigravity-plugin/plugin.json`, installs the plugin into an isolated `ANTIGRAVITY_CONFIG_DIR`, confirms `agy plugin list --json`, and verifies `agy acp` `initialize` using `AGY_BIN` when available.
 A host that runs past three minutes, or that exits while a process it started still holds the host's output open, fails its check with the host's output, the processes still running, and the personal server's log.
 Codex names Prism's tools `mcp__prism_review__<tool>`, with an underscore, in hook inputs and in a code-mode script.
 Codex gives a plugin's MCP server only a few basic environment variables and no plugin data directory, so forward any other variable the server reads through `env_vars` in `.codex-mcp.json`.

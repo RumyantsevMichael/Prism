@@ -10,7 +10,7 @@
 **Requirements and decisions, linked to the code that implements them.**
 
 Prism has coding agents build from requirements you approved and decisions you recorded, and links each piece of shipped work to both.
-It works with Claude Code, Codex, and agents that speak the Agent Client Protocol (ACP).
+It works with Claude Code, Codex, Antigravity, and agents that speak the Agent Client Protocol (ACP).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/083ca5e4-114f-47bd-82d6-77d78c6ac694">
@@ -56,7 +56,7 @@ Prism keeps that part.
 2. **Approve:** you approve the requirements and decide any open architecture choice in the app.
 3. **Design:** an agent designs the work in small pieces, each citing the requirements and decisions it serves.
 4. **Build:** fresh agents implement each piece.
-   Launch them from the app on Claude Code, Codex, or an ACP agent, and work on several work items at once.
+   Launch them from the app on Claude Code, Codex, Antigravity, or an ACP agent, and work on several work items at once.
 5. **Ship:** Prism checks each piece before it counts as done, and shipping records which commit carried it.
 
 Prism asks you only where a decision is yours.
@@ -64,7 +64,7 @@ How much it decides on its own is a setting per work item.
 
 ## Get started
 
-Install Prism into Claude Code or Codex.
+Install Prism into Claude Code, Codex, or Antigravity.
 It runs on macOS and Linux (x64 and arm64) and Windows (x64).
 
 **Claude Code**
@@ -83,6 +83,14 @@ codex plugin add prism@prism
 
 In Codex, trust the Prism hooks through `/hooks`, then start a new task.
 
+**Antigravity**
+
+```bash
+agy plugin install path/to/prism
+```
+
+Point `agy plugin install` at a built plugin checkout, or set up Antigravity from the review browser under **Settings** and **Harnesses**.
+
 Then, in your project:
 
 1. Run `/prism:setup` once.
@@ -95,6 +103,8 @@ Then, in your project:
 
 3. Answer questions and approve requirements in the app.
 
+In Antigravity, ask the agent to run `prism:setup` or `prism:orchestrate`, or launch a local session from the review browser.
+
 ### Open the app
 
 The app opens in your browser by itself whenever something waits for you.
@@ -103,7 +113,7 @@ To open it yourself, type `/prism:open` in Claude Code, or type `$` in Codex and
 ### Run work from the app
 
 You don't need a terminal session to keep work going.
-On a work item's page, **Launch** starts the agent you choose, Claude Code, Codex, or an ACP agent you install from the app's settings, and it runs the work item the same way it would in a terminal.
+On a work item's page, **Launch** starts the agent you choose, Claude Code, Codex, Antigravity, or an ACP agent you install from the app's settings, and it runs the work item the same way it would in a terminal.
 You watch, stop, and resume each run on the app's Agents page, and its questions wait for you on Attention.
 
 The [install guide](docs/user-guide/install.md) covers updates, pinning a release, and turning Prism on for a whole team.
@@ -112,7 +122,7 @@ The [install guide](docs/user-guide/install.md) covers updates, pinning a releas
 
 Prism is built for features that span many files in a large codebase or several repositories, where the **why** matters months later.
 It runs more agent sessions than a single chat does, so it costs more and takes longer.
-For a change that fits in one session, plain Claude Code or Codex is faster and cheaper.
+For a change that fits in one session, plain Claude Code, Codex, or Antigravity is faster and cheaper.
 
 ## Learn more
 
