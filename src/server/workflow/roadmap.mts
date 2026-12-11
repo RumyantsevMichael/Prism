@@ -22,6 +22,7 @@ import { initiativePlan } from "./ship-standing.mjs";
 import { acceptLinkedAdrs, linkedAdrProblems, unlinkedAdrs } from "./store-artifacts.mjs";
 import { proposeComponents } from "./workspace-manifests.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { storeFileOf } from "./store-reads.mjs";
 import { checkCitations } from "./artifact-citations.mjs";
 import { documentDigests, entryShippedDecision, hasOpenWork, openWork, openWorkMessage, readSliceDocuments, recordEarlierShips, ShippedHistoryError, writeHistoryMarks } from "./shipped-history.mjs";
 import { execGitAsync } from "../git.mjs";
@@ -238,6 +239,13 @@ async function loadRoadmap(resolved: any) {
   }
   if (contents === null) return { exists: false, revision: null, record: null, valid: true, errors: [] };
   const revision = createHash("sha256").update(contents).digest("hex");
+  // In a record store the parse and its check are a value derived once per store revision and file version, and each read gets its own copy, since an update changes the record it reads.
+  const kept = storeFileOf(resolved.target);
+  if (kept) return structuredClone(await kept.layer.derived(`roadmap-record\0${kept.relative}\0${revision}`, () => parseRoadmap(contents, revision)));
+  return parseRoadmap(contents, revision);
+}
+
+function parseRoadmap(contents: Buffer, revision: string) {
   let raw;
   try {
     raw = parseStoreJson(contents.toString("utf8"));

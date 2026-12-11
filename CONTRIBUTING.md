@@ -247,6 +247,63 @@ A new process takes several milliseconds, and on Windows far longer.
 Every other command starts its own process, so prefer one batched command, such as `diff-tree --stdin`, over one command for each item.
 Windows refuses to remove or rename a folder that a running process holds, so there a reader answers only the reads made in one turn of the event loop and exits before it returns their answers.
 
+### Reading and writing the store
+
+Server code reads and writes the files of a record store's clone only through the store read layer, `storeReads(base)` in `src/server/workflow/store-reads.mts`.
+The layer keeps, in memory only, a revision of each store, the bytes and versions of the files it read, the folder checks on their paths, and values derived from them.
+Every Prism process on the machine shares the clone, so the revision also moves when another process writes there or syncs it: each `write`, `remove`, and `changed` replaces a write token outside the store, and the layer compares a stamp of that token and of the store's HEAD at most once per read scope, by `lstat` alone, before it answers.
+`current()` answers the revision after that check, and a HEAD that another process moved drops the entries of the paths Git lists as changed since the HEAD the layer last saw, or every entry when Git cannot list them.
+The layer reads the commit that HEAD names from the branch's loose ref file, through the same bounded read that it uses for Git's `HEAD` file: a regular file of at most 4096 bytes, opened without following a link or blocking, and taken only when it holds one object id of 40 or 64 lowercase hexadecimal characters.
+It asks Git for HEAD only when the branch's ref is packed or kept in a reftable, when that file is anything else, or when HEAD is detached.
+`file(relative, max)` answers a file it already read without opening it again, while a look at the file itself, which never follows a link, finds the file it read, and gives each caller a copy of the bytes.
+`write(relative, bytes)` and `remove(relative)` change a file and move the store to a new revision, and `changed(relatives)` does the same for a change made another way.
+An atomic write through `writeAtomically` to a file of a known store, and each sync that moves the store's HEAD, tell the layer the paths that changed, and a sync whose changes Git cannot list drops everything the layer kept of that store.
+Preparing a clone for syncing at a process's first record access, by its line-ending migration and its adoption, moves no HEAD, so it tells the layer only the paths it rewrote or removed, and the layer keeps every other entry and the HEAD it last saw.
+`derived(key, compute)` keeps one value per key per revision, so a scan or parse over many store files, such as a note or link scan, runs once until the next write or sync.
+Put every input of a derived value that does not come from the store, such as the checkout's configured paths, into its key.
+`shared(key, compute)` gives identical computations in flight one result, and the review server shares identical GET requests through it.
+A hand edit of a file in the clone shows after the next sync that changes the file, or after the server restarts.
+Git's own data under `.git/` and the sync's state under `.prism-sync/` stay outside the layer, and so does the Git work of `src/server/workflow/record-store-sync.mts`.
+`npm run check:store-access` keeps code from reading the store around the layer, and the `checks` job runs it.
+It scans the `.mts` files under `src/server`, leaving out `store-reads.mts` and `record-store-sync.mts`.
+In `record-store.mts`, in `store-artifacts.mts`, and in each module that imports `recordStoreOf`, `seenScopes`, `storeSyncBase`, `resolveRecordFile`, `resolveArtifactFile`, `resolveStatusFile`, `resolveLedgerFile`, or `statusFileResolver`, it counts each call of a function imported from `node:fs` or `node:fs/promises`, leaving out comments and string literals.
+`scripts/store-access-known.json` maps each module that still makes such calls to its known count.
+A module that is not in the list fails with one `<path>:<line>: <function>` line per call, and a module above its count fails with `<path>: <n> store file calls, <known> known`.
+A module below its count fails too, until `npm run check:store-access -- --update` lowers the count, and `--update` never raises one, so the list only shrinks.
+`--root <dir>` checks another source tree against its own `scripts/store-access-known.json`.
+
+### Store read performance
+
+`npm run check:store-read-performance` measures the personal server's store read budgets, and `npm test` never runs it, because it takes minutes.
+It generates a synced store of 5,000 files, 2,000 of them run records, on one clone of a local remote, and runs the personal server in a child process on a second clone, counting the store files the server opens.
+While a review page polls as an open tab does, the first clone changes a slice document and records a run each sync interval, and both clones sync.
+It measures these budgets:
+
+| Budget | Limit | What it measures |
+| --- | --- | --- |
+| `idle-cpu-percent` | 5 | The server's CPU use, in percent of one core, over the whole idle window. |
+| `warm-page-ms` | 1000 | An item page while no sync has changed records since the last page. |
+| `synced-page-ms` | 3000 | The first item page after a sync that changed records. |
+| `warm-action-ms` | 1000 | An approval answer while no sync has changed records since the last page. |
+| `synced-action-ms` | 3000 | The first approval answer after a sync that changed records. |
+| `sync-file-reads` | 0 | The store files that the page right after a sync opens beyond those the sync changed, the most of any run. |
+
+Each time is the median of its runs.
+The check prints one `<name> measured <value> budget <limit> ok` or `... over` line per budget, then `over budget: <names>` and exits 1 when a value is above its budget, and exits 2 when it cannot measure.
+When `GITHUB_STEP_SUMMARY` names a file, it appends a table of the budgets and one of every run's measurements.
+
+Run it by hand with smaller sizes and shorter windows while you work, and with a budget file of your own to try a limit:
+
+```bash
+npm run check:store-read-performance -- --files 500 --run-records 200 --idle-seconds 20 --sync-seconds 5 --runs 3
+npm run check:store-read-performance -- --budgets '{"warm-page-ms": 500}'
+npm run check:store-read-performance -- --print-defaults
+```
+
+`--budgets` takes a JSON object, or a file that holds one, and overrides the default budgets by name.
+The `Store read performance` workflow, `.github/workflows/store-read-performance.yml`, runs the check daily and when a maintainer starts it from the Actions tab, and no push or pull request runs it.
+A failed scheduled run opens the one open issue labelled `store-read-performance`, or comments on it, naming each passed budget with its measured value and linking the run.
+
 ### Review app design values
 
 Every design value of the review app, such as a color, size, radius, shadow, blur, layer, font, or motion duration, lives in `src/server/review/public/kit/tokens.css`.

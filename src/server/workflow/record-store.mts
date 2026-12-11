@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import { SLUG_PATTERN } from "./initiative-graph.mjs";
-import { gitTooOld, listSavedConflicts, listSavedCopies, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
+import { gitTooOld, listSavedConflicts, listSavedCopies, onStoreFilesChanged, prepareStoreFiles, pullRecordStoreIfStale, readHeldIn, readSavedConflict, readSyncStatus, scheduleRecordSync, syncRecordStoreNow, waitForStableStore } from "./record-store-sync.mjs";
 import { managedRecordStore } from "./record-store-remote.mjs";
 import { isRemoteStore, remoteLabel, unknownTransport, withoutCredentials } from "./remote-url.mjs";
 import { checkRepositoryName, portableRepositoryName, REPOSITORIES, REPOSITORY_REFUSALS, repositoryId } from "./repository-names.mjs";
@@ -13,6 +13,7 @@ import { ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_IDENTITY, ARTIFACT_NOTES
 import { COMPONENT_NAME, readComponents } from "./components.mjs";
 import { artifactKinds, initiativeDirectory, readWorkflowConfig, roadmapPaths } from "./workflow-config.mjs";
 import { parseStoreJson } from "./store-json.mjs";
+import { type FolderTable, knownStoreReads, onStoreEntriesDropped, StoreReadError, storeFileOf, storeLayers, storePathsWritten, storeReads, withStoreReadScope } from "./store-reads.mjs";
 import { type FormatCheck, beforeStoreWrite, checkStoreFormat, noteStoreFormat, STORE_FORMAT_BYTES_MAX, STORE_FORMAT_FILE, StoreFormatError } from "./store-format.mjs";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 
@@ -358,16 +359,19 @@ const readScope = new AsyncLocalStorage<ReadScope>();
 
 /** Runs `action` as one burst of record reads: what it reads is resolved as of its start, and writes it makes resolve the store again. */
 export async function withRecordReads<T>(action: () => T) {
-  const scope: ReadScope = { open: true, stores: new Map(), synced: new Map(), configs: new Map(), folderChecks: folderChecks() };
+  const scope: ReadScope = { open: true, stores: new Map(), synced: new Map(), configs: new Map(), missing: new Set(), tables: new Map() };
   try {
-    return await readScope.run(scope, action);
+    // The store read layers check each store's HEAD and write token once in the burst.
+    return await readScope.run(scope, () => withStoreReadScope(action));
   } finally {
     // Work the burst started that outlives it, such as a background pull, reads afresh.
     scope.open = false;
     scope.stores.clear();
     scope.synced.clear();
     scope.configs.clear();
-    scope.folderChecks = null;
+    scope.missing.clear();
+    for (const table of scope.tables.values()) scopeTables.delete(table);
+    scope.tables.clear();
   }
 }
 
@@ -409,14 +413,21 @@ export async function recordStoreSummary(projectRootPath: string) {
 }
 
 export type RecordStore = { root: string; base: string; contain: string; external: boolean; sync: boolean; checkoutless?: boolean; repository?: string | null };
-export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: Map<string, string> };
-type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; folderChecks: FolderChecks | null };
+// epoch counts the drops of a folder table, so a check that began before a drop on its path records nothing in it.
+export type FolderChecks = { folders: Set<string>; missing: Set<string>; reals: Map<string, string>; epoch?: { n: number } };
+type ReadScope = { open: boolean; stores: Map<string, Promise<RecordStore>>; synced: Map<string, Promise<void>>; configs: Map<string, Promise<any>>; missing: Set<string>; tables: Map<string, FolderTable> };
 type ToolCall = { roots: Set<string>; open: boolean; writes: Map<string, Set<unknown>>; formats?: Map<string, Promise<FormatCheck>> };
+
+// An external store's files are read and written through its read layer, which this makes known by the store's folder.
+function withLayer(store: RecordStore): RecordStore {
+  storeReads(store.base);
+  return store;
+}
 
 async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   const root = await projectRoot(projectRootPath);
   const checkoutless = checkoutlessRoots.get(root);
-  if (checkoutless) return { root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true };
+  if (checkoutless) return withLayer({ root, base: checkoutless.base, contain: checkoutless.base, external: true, sync: checkoutless.sync, checkoutless: true });
   const config = await readWorkflowConfig(root);
   const { workspace } = config;
   const configured = workspace?.store ?? null;
@@ -425,26 +436,30 @@ async function resolveStore(projectRootPath: string): Promise<RecordStore> {
   if (isRemoteStore(configured)) {
     const base = await managedRecordStore(root, configured, (message, store) => fail("store_unavailable", message, { store }));
     if (inside(root, base!) || inside(base!, root)) throw fail("store_unavailable", `The clone ${base} of the record store named under Workspace in .prism/workflow.md overlaps the project root. Keep the host's plugin data directory outside the project.`, { resolved: base });
-    return { root, base: base!, contain: base!, external: true, sync: workspace.sync === true };
+    return withLayer({ root, base: base!, contain: base!, external: true, sync: workspace.sync === true });
   }
   // A URL of any other transport would make Git start the remote helper of its name, so it names no store, and no folder of that spelling is looked for.
   const transport = unknownTransport(configured);
   if (transport) throw fail("store_unavailable", `The record store ${withoutCredentials(configured)} named under Workspace in .prism/workflow.md is a URL of the ${transport} transport, which Prism does not reach. Name the store by an https://, http://, ssh://, git://, or file:// URL, an address such as git@host:owner/store.git, or a folder.`, { store: remoteLabel(configured) });
   const resolved = path.resolve(root, configured);
   const unavailable = (reason: string) => fail("store_unavailable", `The record store ${configured} named under Workspace in .prism/workflow.md resolves to ${resolved}, which ${reason}`, { store: configured, resolved });
-  let base;
-  try { base = await realpath(resolved); }
-  catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes(error.code)) throw unavailable("does not exist. Create or clone the store there; Prism never creates it.");
-    throw error;
+  // A read scope takes the store's folder as an earlier read found it, until a sync that Git could not describe drops it, so a warm read looks at no folder above a store file again.
+  let base = currentScope() ? locatedStores.get(resolved) : undefined;
+  if (base === undefined) {
+    try { base = await realpath(resolved); }
+    catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes(error.code)) throw unavailable("does not exist. Create or clone the store there; Prism never creates it.");
+      throw error;
+    }
+    if (!(await stat(base)).isDirectory()) throw unavailable("is not a directory. Create or clone the store there; Prism never creates it.");
+    locatedStores.set(resolved, base);
   }
-  if (!(await stat(base)).isDirectory()) throw unavailable("is not a directory. Create or clone the store there; Prism never creates it.");
   if (inside(root, base)) throw unavailable("is inside the project root. Place the store outside the project, so every checkout can share it.");
   if (inside(base, root)) throw unavailable("contains the project root. Place the store beside the project, so records and project files never share a folder.");
   // A store with sync on is refused on a Git older than its sync needs, which would fail some of the sync's commands midway.
   const tooOld = workspace.sync === true ? await gitTooOld() : null;
   if (tooOld) throw unavailable(`has Store sync on. ${tooOld.replace(/; update Git\.$/, "; update Git, or turn Store sync off.")}`);
-  return { root, base, contain: base, external: true, sync: workspace.sync === true };
+  return withLayer({ root, base, contain: base, external: true, sync: workspace.sync === true });
 }
 
 // The check runs before migration, housekeeping, and record access, so a refused checkout leaves the store and its own records as they were.
@@ -606,17 +621,22 @@ export async function resolveRecordFile(projectRootPath: string, relative: strin
 }
 
 // Every existing ancestor must resolve inside the project, or inside the record store, so a symlink cannot redirect writes.
-// With checks, from folderChecks, a folder whose real path one check found is not resolved again.
-// A burst of reads shares its checks across every read, and a write checks its folders again, so a symlink placed since cannot redirect it.
-async function assertContained(root: string, target: string, label = "the project root", checks: FolderChecks | null = null, { write = false } = {}) {
-  checks ??= write ? null : currentScope()?.folderChecks ?? null;
+// With checks, a folder whose real path one check found is not resolved again; null checks resolve every folder.
+// Without checks, a read keeps what it resolves for its read scope only, because root may be a project root, whose folders Git and hand edits change unseen:
+// only a caller that names an external store's folder table keeps results beyond the scope.
+// A write checks its folders again and drops the table's entries on its path first, also when it is refused, so a symlink placed since cannot redirect it or a later read.
+async function assertContained(root: string, target: string, label = "the project root", checks: FolderChecks | null | undefined = undefined, { write = false } = {}) {
+  if (write) storePathsChanged([target]);
+  if (checks === undefined) checks = write ? null : scopeOnlyChecks(root);
+  const epoch = checks?.epoch?.n;
   let current = path.dirname(target);
   while (true) {
     try {
       if (checks?.missing.has(current)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
       const real = checks?.reals.get(current) ?? await realpath(current);
-      if (!inside(root, real)) throw fail("invalid_path", `The record location resolves outside ${label}.`);
-      checks?.reals.set(current, real);
+      if (!inside(root, real)) storePathsChanged([current]);
+      if (!inside(root, real)) throw fail("invalid_path", label === "the record store" && inside(root, current) && current !== root ? `The store folder ${storeRelative_(root, current)} resolves outside the record store.` : `The record location resolves outside ${label}.`);
+      if (checks?.epoch?.n === epoch) checks?.reals.set(current, real);
       return;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
@@ -649,6 +669,19 @@ export async function readStoreFileBytes(target: string, max: any) { return read
 export const oversizedRevision = (error: any) => createHash("sha256").update(`oversized:${error.size}`).digest("hex");
 
 async function readBytes(target: string, max: any) {
+  // A file of a known store is read through its read layer, which answers a file it already read while the file is the one it read.
+  const kept = storeFileOf(target);
+  if (kept) {
+    let file;
+    try { file = await kept.layer.file(kept.relative, max); }
+    catch (error) {
+      if (!(error instanceof StoreReadError)) throw error;
+      throw fail(error.code, /is not a regular file/.test(error.message) ? "A record must be a regular file." : error.message);
+    }
+    if (file === null) return null;
+    if (file.bytes === null) throw fail("artifact_too_large", `The record holds ${file.size} bytes, above the ${boundText(max)} that a store file of its kind may hold, so it is read as a damaged record.`, { tooLarge: true, size: file.size, bound: max });
+    return file.bytes;
+  }
   let handle;
   try { handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)); }
   catch (error) {
@@ -1107,7 +1140,7 @@ async function storedFrozenTests(store: RecordStore) {
   catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
   for (const name of names) {
     let record;
-    try { record = parseStoreJson((await readBytes(physical(store, recordPath({ kind: "initiative", initiative: name })), STORE_FILE_BOUNDS.initiative))?.toString("utf8") ?? "null"); }
+    try { record = parseStoreJson((await readBytes(await checkedRecordFile(store, { kind: "initiative", initiative: name }), STORE_FILE_BOUNDS.initiative))?.toString("utf8") ?? "null"); }
     catch { continue; }
     for (const slice of Object.values<any>(record?.slices ?? {})) {
       for (const test of Array.isArray(slice?.design?.frozenTests) ? slice.design.frozenTests : []) {
@@ -1241,11 +1274,33 @@ async function openStore(projectRootPath: string, { write = false } = {}) {
   return store;
 }
 
+// The file of a record key in an opened store, after the same folder checks as a read through locate, for a reader that takes no legacy location.
+async function checkedRecordFile(store: RecordStore, key: any) {
+  const target = physical(store, recordPath(key));
+  if (store.external) {
+    const checks = scopedChecks(store.base);
+    await assertUnlinked(store.base, target, checks);
+    await assertContained(store.contain, target, storeLabel(store), checks);
+  } else await assertContained(store.contain, target, storeLabel(store));
+  return target;
+}
+
 async function locate(projectRootPath: string, key: any, options?: any) {
   const store = await openStore(projectRootPath, options);
   const relative = recordPath(key);
   const target = physical(store, relative);
-  await assertContained(store.contain, target, storeLabel(store));
+  // In an external store no folder on the record's path, nor the record itself, may be a link, also one that resolves inside the store,
+  // and its folder results last in the store's folder table; a write looks at every folder again.
+  // A checkout's records lie in the project, whose folders a checkout or pull changes unseen, so their results last one read scope only.
+  if (store.external) {
+    const checks = options?.write ? null : scopedChecks(store.base);
+    // A list key such as runs names a folder, so a link there is refused as a store folder.
+    await assertUnlinked(store.base, target, checks, { folder: key.kind === "runs" });
+    await assertContained(store.contain, target, storeLabel(store), checks);
+  } else {
+    // A list key's folder is resolved itself, through a name below it, so a listing never follows a link out of the project.
+    await assertContained(store.contain, key.kind === "runs" ? path.join(target, "x") : target, storeLabel(store));
+  }
   const located = { root: store.root, path: relative, target };
   if (key.kind === "runs" || await regularFile(target)) return { store, located };
   // Before the first write moves them, a record is read where an older Prism kept it.
@@ -1263,8 +1318,15 @@ export async function locateRecord(projectRootPath: string, key: any) {
 
 /** Read a record's bytes, or null when it does not exist; a record above its kind's bound throws artifact_too_large unread, which its reader treats as a damaged record. */
 export async function readRecord(projectRootPath: string, key: any, { maxBytes = STORE_FILE_BOUNDS[key?.kind] ?? STORE_FILE_BOUNDS.artifact } = {}) {
-  const { located } = await locate(projectRootPath, key);
-  return { ...located, bytes: await readBytes(located.target, maxBytes) };
+  const { store, located } = await locate(projectRootPath, key);
+  try { return { ...located, bytes: await readBytes(located.target, maxBytes) }; }
+  catch (error) {
+    // A store record swapped for a link after its check is refused by the open, which names it as the check would.
+    if (error.code === "invalid_path" && store.external && !("legacy" in located) && (await lstat(located.target).catch(() => null))?.isSymbolicLink()) {
+      throw linkedStoreFile(store.base, located.target);
+    }
+    throw error;
+  }
 }
 
 /** Replace a record atomically. */
@@ -1293,7 +1355,8 @@ export async function removeRecord(projectRootPath: string, key: any) {
   if (!(await regularFile(located.target))) return false;
   // A removal is a write: a store of an older format records this process's format first, as every other write does.
   await ensureHousekeeping(store);
-  await rm(located.target, { force: true });
+  try { await rm(located.target, { force: true }); }
+  finally { storePathsWritten([located.target]); }
   await rmdir(path.dirname(located.target)).catch(() => {});
   if (store.sync) scheduleRecordSync(store.base);
   return true;
@@ -1302,24 +1365,38 @@ export async function removeRecord(projectRootPath: string, key: any) {
 /** The claim records of an initiative's slices: [{ slice, bytes }], in slice order. */
 export async function listClaimRecords(projectRootPath: string, initiative: string) {
   // Claims have no legacy location, so any slice's claim path names the folder in the project or the store.
-  const { located } = await locate(projectRootPath, { kind: "claim", initiative, slice: "x" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => name.endsWith(".json") && SLUG_PATTERN.test(name.slice(0, -5))).sort(); }
+  const { store, located } = await locate(projectRootPath, { kind: "claim", initiative, slice: "x" });
+  const claims = await listedFiles(store, path.dirname(located.target), (name) => name.endsWith(".json") && SLUG_PATTERN.test(name.slice(0, -5)), 64 * 1024);
+  return claims.map(({ name, bytes }) => ({ slice: name.slice(0, -5), bytes }));
+}
+
+// The files of a record folder that accept takes, [{ name, bytes }] in name order. A file that cannot be read is left out, or with strict throws.
+// In an external store a file that is a symbolic link is refused, naming it, so a listing never follows a link or hides one.
+async function listedFiles(store: RecordStore, folder: string, accept: (name: string) => boolean, max: any, { strict = false } = {}) {
+  let entries: any[] = [];
+  try { entries = (await readdir(folder, { withFileTypes: true })).filter((entry) => accept(entry.name)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0); }
   catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const claims = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), 64 * 1024).catch(() => null);
-    if (bytes !== null) claims.push({ slice: name.slice(0, -5), bytes });
+  const files = [];
+  for (const entry of entries) {
+    const target = path.join(folder, entry.name);
+    if (store.external && entry.isSymbolicLink()) throw linkedStoreFile(store.base, target);
+    let bytes;
+    try { bytes = await readBytes(target, max); }
+    catch (error) {
+      // An entry swapped for a link after the folder was listed is refused by the open, which names it as the listing would.
+      if (store.external && error.code === "invalid_path" && (await lstat(target).catch(() => null))?.isSymbolicLink()) throw linkedStoreFile(store.base, target);
+      if (strict) throw error;
+      bytes = null;
+    }
+    if (bytes !== null) files.push({ name: entry.name, bytes });
   }
-  return claims;
+  return files;
 }
 
 /** The askings of a gate that hold a resolution record in the gate's folder, by name, for a resolution key that names the gate, in name order. */
 export async function listResolutionAskings(projectRootPath: string, key: any) {
   const { located } = await locate(projectRootPath, { ...key, kind: "resolution", asking: "asking-0000000000000000" });
-  try { return (await readdir(path.dirname(located.target))).filter((name) => name.endsWith(".json") && ASKING_NAME.test(name.slice(0, -5))).map((name) => name.slice(0, -5)).sort(); }
-  catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return []; throw error; }
+  return (await folderNames(path.dirname(located.target), (name: string) => name.endsWith(".json") && ASKING_NAME.test(name.slice(0, -5)), { files: true })).map((name) => name.slice(0, -5));
 }
 
 /** Add one immutable entry under a list key such as runs; an existing entry is never replaced. */
@@ -1341,61 +1418,30 @@ export async function appendRecord(projectRootPath: string, key: any, id: string
 
 /** The format migration records of the project, in the record store when one is configured and under .prism otherwise: [{ id, bytes }] in id order. */
 export async function listFormatMigrationRecords(projectRootPath: any) {
-  const { located } = await locate(projectRootPath, { kind: "format-migration", id: "migration-00000000" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => FORMAT_MIGRATION_FILE.test(name)).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS["format-migration"]).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "format-migration", id: "migration-00000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => FORMAT_MIGRATION_FILE.test(name), STORE_FILE_BOUNDS["format-migration"]);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 
 /** The reported format finding records of the project, in the record store when one is configured and under .prism otherwise: [{ id, bytes }] in id order. */
 export async function listFormatFindingRecords(projectRootPath: any) {
-  const { located } = await locate(projectRootPath, { kind: "format-finding", id: "finding-0000000000000000" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => FORMAT_FINDING_FILE.test(name)).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS["format-finding"]).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "format-finding", id: "finding-0000000000000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => FORMAT_FINDING_FILE.test(name), STORE_FILE_BOUNDS["format-finding"]);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 
 /** The records in which the person's computers say they can run sessions, in the record store or under .prism: [{ id, bytes }] in id order. */
 export async function listComputerRecords(projectRootPath: any) {
-  const { located } = await locate(projectRootPath, { kind: "computer", id: "machine-0000000000000000" });
-  const folder = path.dirname(located.target);
-  let names: any[] = [];
-  try { names = (await readdir(folder)).filter((name) => COMPUTER_FILE.test(name)).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const records = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(folder, name), STORE_FILE_BOUNDS.computer).catch(() => null);
-    if (bytes !== null) records.push({ id: name.slice(0, -".json".length), bytes });
-  }
-  return records;
+  const { store, located } = await locate(projectRootPath, { kind: "computer", id: "machine-0000000000000000" });
+  const records = await listedFiles(store, path.dirname(located.target), (name) => COMPUTER_FILE.test(name), STORE_FILE_BOUNDS.computer);
+  return records.map(({ name, bytes }) => ({ id: name.slice(0, -".json".length), bytes }));
 }
 
 /** List the entries of a list key in id order. */
 export async function listRecordEntries(projectRootPath: string, key: any, { maxBytes = STORE_FILE_BOUNDS.runs } = {}) {
-  const { located } = await locate(projectRootPath, key);
-  let names: any[] = [];
-  try { names = (await readdir(located.target)).filter((name) => name.endsWith(".json") && ENTRY_ID.test(name.slice(0, -5))).sort(); }
-  catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  const entries = [];
-  for (const name of names) {
-    const bytes = await readBytes(path.join(located.target, name), maxBytes);
-    if (bytes !== null) entries.push({ id: name.slice(0, -5), entry: parseStoreJson(bytes.toString("utf8")) });
-  }
-  return entries;
+  const { store, located } = await locate(projectRootPath, key);
+  const entries = await listedFiles(store, located.target, (name) => name.endsWith(".json") && ENTRY_ID.test(name.slice(0, -5)), maxBytes, { strict: true });
+  return entries.map(({ name, bytes }) => ({ id: name.slice(0, -5), entry: parseStoreJson(bytes.toString("utf8")) }));
 }
 
 // The folder names a store listing takes from target, after the folder checks a record read makes, so a listing never names what a linked folder outside holds:
@@ -1456,6 +1502,11 @@ export async function removeInitiativeRecords(projectRootPath: string, initiativ
   // A removal is a write: it is refused while the store's format is newer, and a store of an older format records this process's format first.
   if (store.external) await refuseFormatOf(store.base);
   await ensureHousekeeping(store);
+  try { await removeInitiativeFiles(store, target, initiative); }
+  finally { storePathsWritten([target]); }
+}
+
+async function removeInitiativeFiles(store: RecordStore, target: string, initiative: string) {
   for (const kind of ["initiative", "state"]) await rm(physical(store, recordPath({ kind, initiative })), { force: true });
   await rm(path.join(target, CLAIMS), { recursive: true, force: true });
   await rm(path.join(target, ASKERS), { recursive: true, force: true });
@@ -1480,7 +1531,8 @@ export async function sliceDocumentFolder(projectRootPath: string, initiative: s
   if (directory === null) return null;
   requireSlug(slice, "slice");
   const store = await recordStoreOf(root);
-  const bytes = await readBytes(physical(store, recordPath({ kind: "initiative", initiative })), STORE_FILE_BOUNDS.initiative).catch(() => null);
+  // A record behind a linked folder or outside the store is not taken, so the identifier convention decides.
+  const bytes = await checkedRecordFile(store, { kind: "initiative", initiative }).then((target) => readBytes(target, STORE_FILE_BOUNDS.initiative)).catch(() => null);
   let rootSlice = initiative;
   try {
     const found = bytes && Object.entries<any>(parseStoreJson(bytes.toString("utf8"))?.slices ?? {}).find(([, value]) => value?.parent === null)?.[0];
@@ -1565,10 +1617,10 @@ async function scopesOf(root: string, config: any, store: RecordStore) {
   return { root, config, kinds: artifactKinds(config), store, base, repository: store.repository, scopes, all };
 }
 
-// The sorted names of the folders in a folder that match a name form or test, without following a link; none when the folder is missing.
-async function folderNames(folder: string, form: any) {
+// The sorted names of the folders in a folder, or with files its regular files, that match a name form or test, without following a link; none when the folder is missing.
+async function folderNames(folder: string, form: any, { files = false } = {}) {
   const named = typeof form === "function" ? form : (name: string) => form.test(name);
-  try { return (await readdir(folder, { withFileTypes: true })).filter((entry) => entry.isDirectory() && named(entry.name)).map((entry) => entry.name).sort(); }
+  try { return (await readdir(folder, { withFileTypes: true })).filter((entry) => (files ? entry.isFile() : entry.isDirectory()) && named(entry.name)).map((entry) => entry.name).sort(); }
   catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return []; throw error; }
 }
 
@@ -1585,34 +1637,119 @@ export async function repositoryScopes(seen: any, repository: string) {
 }
 
 // No folder between the store and an artifact may be a symbolic link, so a link placed in the store cannot redirect a read or write elsewhere.
-// With checks, from folderChecks, a folder above the target that one check found to be a folder is not looked at again; the target itself always is.
-async function assertUnlinked(base: string, target: string, checks: FolderChecks | null = null) {
+// With checks, a folder above the target that one check found to be a folder is not looked at again; the target itself always is.
+// Without checks, a read scope takes them from the store's folder table, and outside one every folder is looked at.
+async function assertUnlinked(base: string, target: string, checks: FolderChecks | null | undefined = undefined, { folder = false } = {}) {
+  if (checks === undefined) checks = scopedChecks(base);
+  // The folder table answers only after the store's layer has taken in what another process wrote or synced, so a folder that sync changed is looked at again.
+  await knownStoreReads(base)?.current();
+  const epoch = checks?.epoch?.n;
   const relative = path.relative(base, target);
   if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) throw fail("invalid_path", "The artifact location resolves outside the record store.");
   let current = base;
   const parts = relative.split(path.sep);
   for (const [index, part] of parts.entries()) {
     current = path.join(current, part);
-    const above = checks !== null && index < parts.length - 1;
-    if (above && checks.folders.has(current)) continue;
-    if (above && checks.missing.has(current)) return;
+    const above = index < parts.length - 1;
+    if (above && checks?.folders.has(current)) continue;
+    if (above && checks?.missing.has(current)) return;
     let info;
     try { info = await lstat(current); }
     catch (error) {
       if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
-      if (above) checks.missing.add(current);
+      if (above) checks?.missing.add(current);
       return;
     }
-    if (info.isSymbolicLink()) throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    if (above && info.isDirectory()) checks.folders.add(current);
+    // A link found by any check, such as a write's, drops what the tables kept on its path, so a later read finds it too.
+    if (info.isSymbolicLink()) storePathsChanged([current]);
+    if (info.isSymbolicLink()) throw fail("invalid_path", `The store ${above || folder ? "folder" : "file"} ${storeRelative_(base, current)} is a symbolic link, which Prism does not follow.`);
+    // A folder whose check began before a drop on its path is not kept, since the drop may have changed it after the look.
+    if (above && info.isDirectory() && checks?.epoch?.n === epoch) checks?.folders.add(current);
   }
 }
 
+// A path in a store with / separators, as refusals name it.
+const storeRelative_ = (base: string, target: string) => path.relative(base, target).split(path.sep).join("/");
+
+// The refusal of a store file that is a symbolic link when it is read.
+const linkedStoreFile = (base: string, target: string) => fail("invalid_path", `The store file ${storeRelative_(base, target)} is a symbolic link, which Prism does not follow.`);
+
 /**
- * The checks of the folders above store files that one update shares while it holds the store's artifact lock and before it changes any file,
- * so a folder above many of its files is looked at once rather than once for each file, which an update of a thousand files, such as the move of a checkout's artifacts, needs on Windows, where each look opens the folder:
- * folders holds each folder found and no link, missing each folder found missing, and reals each folder's real path. A seen store carries them as seen.folderChecks.
+ * The folder table of each store, by the folder its checks start from: folders holds each folder found to be a folder and no link, and reals each folder's real path.
+ * It outlives read scopes, so a read looks at no folder above a store file again while no start, sync, or write changed a path below that folder since its check,
+ * and it is kept in memory only, so a newly started server checks every folder again.
+ * A folder found missing is never kept beyond one read scope or one update, so a folder that appears later is always checked.
  */
+// The tables live in each store's read layer, which keeps them beside the files it read.
+const folderTables = {
+  get size() { return storeLayers().length; },
+  *[Symbol.iterator](): IterableIterator<[string, FolderTable]> { for (const layer of storeLayers()) yield [layer.base, layer.folders]; },
+  *values(): IterableIterator<FolderTable> { for (const layer of storeLayers()) yield layer.folders; }
+};
+// The folder tables of the open read scopes, which a write or sync in the scope drops entries of as it drops those of folderTables.
+const scopeTables = new Set<FolderTable>();
+// The real folder of each configured store location that a read found, which read scopes take until a sync that Git could not describe drops it.
+const locatedStores = new Map<string, string>();
+
+const tableOf = (base: string) => {
+  return storeReads(base).folders;
+};
+
+/**
+ * The checks that one update or one pass of reads of a store shares: the store's folder table, which outlives it, and its own set of missing folders.
+ * The writes of an update look at every folder again, so a table entry stands only for its reads.
+ */
+export const storeFolderChecks = (base: string): FolderChecks => ({ ...tableOf(base), missing: new Set() });
+
+// The checks of the current read scope for a store, or null outside one, where every folder is looked at.
+function scopedChecks(base: string): FolderChecks | null {
+  const scope = currentScope();
+  return scope ? { ...tableOf(base), missing: scope.missing } : null;
+}
+
+// The checks of the current read scope for a folder whose results must not outlive the scope, such as a project root, or null outside one.
+function scopeOnlyChecks(root: string): FolderChecks | null {
+  const scope = currentScope();
+  if (!scope) return null;
+  let table = scope.tables.get(root);
+  if (!table) {
+    scope.tables.set(root, table = { folders: new Set(), reals: new Map(), epoch: { n: 0 } });
+    scopeTables.add(table);
+  }
+  return { ...table, missing: scope.missing };
+}
+
+/**
+ * Note that the server changed, or tried to change, these absolute paths in a store, or that a sync changed them: every folder table drops each entry at or above each path and each entry below it,
+ * so the next read checks those folders again. targets null drops every entry of the store at base.
+ */
+export function storePathsChanged(targets: string[] | null, base: string | null = null) {
+  if (targets === null) {
+    for (const [root, table] of folderTables) {
+      if (base === null || root === base || inside(base, root) || inside(root, base)) { table.epoch.n++; table.folders.clear(); table.reals.clear(); }
+    }
+    for (const table of scopeTables) { table.epoch.n++; table.folders.clear(); table.reals.clear(); }
+    for (const [resolved, located] of locatedStores) if (base === null || located === base) locatedStores.delete(resolved);
+    return;
+  }
+  if (!folderTables.size && !scopeTables.size) return;
+  for (const target of targets) {
+    const affected = (folder: string) => folder === target || target.startsWith(`${folder}${path.sep}`) || folder.startsWith(`${target}${path.sep}`);
+    // A check in flight in a table whose folders this path is at, above, or below, which began before this drop, records nothing in it.
+    for (const [root, table] of folderTables) if (affected(root)) table.epoch.n++;
+    for (const table of scopeTables) table.epoch.n++;
+    for (const table of [...folderTables.values(), ...scopeTables]) {
+      for (const folder of table.folders) if (affected(folder)) table.folders.delete(folder);
+      for (const folder of table.reals.keys()) if (affected(folder)) table.reals.delete(folder);
+    }
+  }
+}
+
+// A sync reports the store-relative paths it changed, or null when Git could not list them, and so does a store's layer that finds another process synced it.
+onStoreEntriesDropped((base: string, relatives: string[] | null) => storePathsChanged(relatives === null ? null : relatives.map((relative) => path.join(base, ...relative.split("/"))), base));
+onStoreFilesChanged((base: string, relatives: string[] | null) => storePathsChanged(relatives === null ? null : relatives.map((relative) => path.join(base, ...relative.split("/"))), base));
+
+/** Fresh checks for one pass of reads that keeps nothing beyond itself. */
 export const folderChecks = (): FolderChecks => ({ folders: new Set(), missing: new Set(), reals: new Map() });
 
 /**
@@ -1622,7 +1759,7 @@ export const folderChecks = (): FolderChecks => ({ folders: new Set(), missing: 
 export async function resolveArtifactFile(seen: any, location: any, { fresh = false } = {}) {
   const target = path.join(seen.base, ...location.split("/"));
   if (!inside(seen.base, target) || target === seen.base) throw fail("invalid_path", "The artifact location resolves outside the store's artifacts folder.");
-  const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
+  const checks = fresh ? null : seen.folderChecks ?? scopedChecks(seen.store.base);
   await assertUnlinked(seen.store.base, target, checks);
   await assertContained(seen.store.contain, target, "the record store", checks);
   return target;
@@ -1634,7 +1771,7 @@ export async function resolveStatusFile(seen: any, relative: string, { fresh = f
   if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(relative.split("/")[0])) throw fail("invalid_path", "A status file lies outside the store's status folders.");
   const target = path.join(seen.store.base, ...relative.split("/"));
   if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
-  const checks = fresh ? null : seen.folderChecks ?? currentScope()?.folderChecks ?? null;
+  const checks = fresh ? null : seen.folderChecks ?? scopedChecks(seen.store.base);
   await assertUnlinked(seen.store.base, target, checks);
   await assertContained(seen.store.contain, target, "the record store", checks);
   return target;
@@ -1642,46 +1779,18 @@ export async function resolveStatusFile(seen: any, relative: string, { fresh = f
 
 /**
  * A resolver of store-relative paths below the status folders for one read of many artifacts, such as one Attention read: it makes the checks that resolveStatusFile makes,
- * with each folder's link check and real path taken once for the resolver's life, so a read of a thousand artifacts checks each shared folder once rather than once for each artifact.
- * It is meant for a single read, during which a folder that changes is read as it was at its first check.
+ * with each folder's checks taken from the store's folder table in a read scope, or once for the resolver's life outside one, and each file itself checked at each call.
  */
 export function statusFileResolver(seen: any) {
-  const kinds = new Map(), reals = new Map();
-  const kindOf = (target: string) => {
-    if (!kinds.has(target)) kinds.set(target, lstat(target).then((info) => info.isSymbolicLink() ? "link" : "present", (error) => { if (["ENOENT", "ENOTDIR"].includes(error.code)) return "missing"; throw error; }));
-    return kinds.get(target);
-  };
-  const realOf = (target: string) => { if (!reals.has(target)) reals.set(target, realpath(target)); return reals.get(target); };
-  return async (relative: string) => {
-    const top = relative.split("/")[0];
-    if (![ARTIFACT_STATUS, ARTIFACT_ACCEPTED, ARTIFACT_COMMENTS, ARTIFACT_NOTES, ARTIFACT_IDENTITY].includes(top)) throw fail("invalid_path", "A status file lies outside the store's status folders.");
-    const folder = path.join(seen.store.base, top);
-    const target = path.join(seen.store.base, ...relative.split("/"));
-    if (!inside(folder, target) || target === folder) throw fail("invalid_path", "The status location resolves outside the store's status folders.");
-    let current = seen.store.base;
-    for (const part of path.relative(seen.store.base, target).split(path.sep)) {
-      current = path.join(current, part);
-      const kind = await kindOf(current);
-      if (kind === "missing") break;
-      if (kind === "link") throw fail("invalid_path", "An artifact location in the record store passes through a symbolic link, which Prism does not follow.");
-    }
-    for (let parent = path.dirname(target); ; parent = path.dirname(parent)) {
-      try {
-        if (!inside(seen.store.contain, await realOf(parent))) throw fail("invalid_path", "The record location resolves outside the record store.");
-        return target;
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        if (path.dirname(parent) === parent) throw fail("invalid_path", "The record location cannot be resolved inside the record store.");
-      }
-    }
-  };
+  const checks = seen.folderChecks ?? scopedChecks(seen.store.base) ?? folderChecks();
+  return (relative: string) => resolveStatusFile({ ...seen, folderChecks: checks }, relative);
 }
 
 /** The file of a ledger name below artifact-migrations/ in a seen store, after the checks that resolveArtifactFile makes. */
 export async function resolveLedgerFile(seen: any, name: string) {
   if (!ARTIFACT_LEDGER_FILE.test(name)) throw fail("invalid_path", "An artifact ledger file has a time and a random suffix as its name.");
   const target = path.join(seen.store.base, ARTIFACT_MIGRATIONS, name);
-  await assertUnlinked(seen.store.base, target);
+  await assertUnlinked(seen.store.base, target, null);
   await assertContained(seen.store.contain, target, "the record store", null, { write: true });
   return target;
 }

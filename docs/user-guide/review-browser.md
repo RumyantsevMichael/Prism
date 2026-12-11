@@ -28,7 +28,8 @@ When the selected browser is unavailable, Prism presents the URL and source arti
 ### How the page stays current
 
 The review app keeps each page it has built until a file that the page reads changes, so an open tab that nothing changes costs almost nothing.
-It watches the record store, the checkout's `.prism` folder, and the artifact paths in `.prism/workflow.md`, and a change that an agent, a store sync, or an edit by hand makes there shows in an open tab within about a second.
+It watches the record store, the checkout's `.prism` folder, and the artifact paths in `.prism/workflow.md`, and a change that an agent or a store sync makes there, or an edit by hand in the checkout, shows in an open tab within about a second.
+A file that you add, edit, or remove by hand in the record store's own folder is sure to show in every view only after the next store sync that changes that file, or after the review app restarts, because Prism keeps what it read of the store until a Prism write or sync changes it.
 On Windows, where a watched folder could not be deleted or renamed, and on a file system that reports no changes made elsewhere, such as a network drive on macOS or Linux or a Windows folder opened from WSL, the review app compares the folders' times at each read instead, so a file that is added, removed, or replaced shows at once, and an edit made in place shows within 5 seconds.
 Anywhere else it also checks every 30 seconds for a change that a watcher missed.
 The store's details, which the store button in the status bar opens, say under **Outside changes** whether such changes show at once, and list each folder that Prism checks instead of watching, with the reason.

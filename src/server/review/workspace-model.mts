@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readInitiativeRecordRunTotals } from "../session/run-totals.mjs";
 import { storeLocation } from "../session/launch-records.mjs";
@@ -13,7 +13,7 @@ import { DISPLAY_BANDS, readRoadmap, SHIP_BLOCKER_CODES, withWorkItems } from ".
 import { getWorkItemFacts } from "../workflow/work-items.mjs";
 import { historyOrder, readCoordinationState, TAKEN_REASON } from "../workflow/state.mjs";
 import { readIndexHistory } from "../workflow/index-history.mjs";
-import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
+import { RECORD_DIRECTORY, inArtifactStore, isStoreWithoutCheckout, keyOfPath, listClaimRecords, listInitiatives, listSliceRecords, listStoreArtifacts, locateRecord, readArtifactText, readStoreFileBytes, recordPath, recordStoreOf, recordsUnavailable, resolveRecordFile } from "../workflow/record-store.mjs";
 import { initiativeDirectory, readWorkflowConfig as readCheckoutConfig } from "../workflow/workflow-config.mjs";
 import { latestVerification, verifiedCode } from "../workflow/slice-design.mjs";
 import { contractClauses, loadDesignView } from "../workflow/design-view.mjs";
@@ -190,7 +190,14 @@ async function readText(root: string, relative: string) {
     }
     // An unavailable store or a refused repository name shows the artifact as missing, never the checkout's file in its place.
     if (await inArtifactStore(root, relative)) return await readArtifactText(root, relative);
-    return await readFile((await resolveRecordFile(root, relative)).target, "utf8");
+    const resolved = await resolveRecordFile(root, relative);
+    // A record of a record store, such as an initiative record, is read through the store read layer, so a sync that left it unchanged does not open it again,
+    // and one that the layer refuses, such as a symbolic link, shows as missing.
+    if (resolved.root !== root) {
+      const bytes = await readStoreFileBytes(resolved.target, Number.MAX_SAFE_INTEGER).catch((error) => { if (error?.code === "invalid_path") return null; throw error; });
+      return bytes === null ? null : textOf(bytes);
+    }
+    return await readArtifactText(root, relative);
   } catch (error) {
     // An unavailable store, or a store artifact that cannot be read, shows as missing.
     if (["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code) || recordsUnavailable(error) || error?.name === "ArtifactError") return null;
