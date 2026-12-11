@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.46.0](https://github.com/RumyantsevMichael/Prism/compare/v0.45.0...v0.46.0) (2026-12-11)
+
+
+### Added
+
+* **skills:** open the Prism app with /prism:open ([#709](https://github.com/RumyantsevMichael/Prism/issues/709)) ([99f244f](https://github.com/RumyantsevMichael/Prism/commit/99f244fcd94ce1f22df9c69eb5d2d643b08a1667))
+
+
+### Fixed
+
+* name store files in format migration runs by store location ([#701](https://github.com/RumyantsevMichael/Prism/issues/701)) ([1fbbd30](https://github.com/RumyantsevMichael/Prism/commit/1fbbd30223a1b03d2ff6e9734c637c2ebef94766)), closes [#698](https://github.com/RumyantsevMichael/Prism/issues/698)
+
+
+### Documentation
+
+* match the README's light and dark screenshots to their slots ([#714](https://github.com/RumyantsevMichael/Prism/issues/714)) ([e9e78c2](https://github.com/RumyantsevMichael/Prism/commit/e9e78c22bd337f4f4fc6fa69e60b592d2c4a0f01)), closes [#710](https://github.com/RumyantsevMichael/Prism/issues/710)
+* rewrite the README around requirements and decisions ([#711](https://github.com/RumyantsevMichael/Prism/issues/711)) ([bfcee30](https://github.com/RumyantsevMichael/Prism/commit/bfcee304e866d1d8b00b67a81abe97297e9734ac)), closes [#710](https://github.com/RumyantsevMichael/Prism/issues/710)
+
 ## [0.45.0](https://github.com/RumyantsevMichael/Prism/compare/v0.44.0...v0.45.0) (2026-12-11)
 
 
