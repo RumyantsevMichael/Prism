@@ -18,6 +18,8 @@ const noteOf = (tone: string, text: string) => `<prism-inline-note tone="${tone}
 
 // A list of facts, each a term and its value.
 const factsOf = (facts: [string, string][]) => `<prism-facts>${facts.map(([term, value]) => `<dt>${html(term)}</dt><dd>${html(value)}</dd>`).join("")}</prism-facts>`;
+// A labeled read-only list of items, each a name over its detail lines.
+const listedFactsOf = (label: string, items: [string, string[]][]) => `<prism-facts layout="list" label="${html(label)}">${items.map(([name, lines]) => `<div><dt>${html(name)}</dt>${lines.map((line) => `<dd>${html(line)}</dd>`).join("")}</div>`).join("")}</prism-facts>`;
 
 let ids = 0;
 const id = (prefix: string) => `${prefix}-${(ids += 1)}`;
@@ -832,7 +834,9 @@ const third = 3;</code></pre></prism-code>`,
     default: factsOf([["Harness", "Claude Code"], ["Computer", "studio"], ["Checkout", "payments-platform/main"], ["Asked", "14 min ago"]]),
     "long-value": `<div class="catalog-narrow">${factsOf([["Harness", "Claude Code"], ["Checkout", "payments-platform/feature/retry-total-deadline · cloud session"]])}</div>`,
     "long-text": `<div class="catalog-narrow">${factsOf([["Harness", LONG], ["Computer", LONG]])}</div>`,
-    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`
+    "unbroken-name": `<div class="catalog-narrow">${factsOf([["Checkout", UNBROKEN]])}</div>`,
+    list: listedFactsOf("Depends on", [["api/signing", ["Manifest: packages/server/package.json — @api/signing", "Runtime: packages/server/main.ts — /sign"]], ["api/storage", ["Code: packages/server/store.ts — ../storage/index"]]]),
+    "list-long-text": `<div class="catalog-narrow">${listedFactsOf("Depends on", [[UNBROKEN, [LONG, `Code: ${UNBROKEN}.ts — ${UNBROKEN}`]]])}</div>`
   },
   "prism-note-marker": {
     open: `<prism-note-marker count="1" state="open" label="1 open note"></prism-note-marker>`,

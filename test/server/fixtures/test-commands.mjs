@@ -32,21 +32,19 @@ export const DESIGNER = agent("019a-design");
 export const IMPLEMENTER = agent("019a-implement");
 export const DISCOVERER = agent("019a-discover");
 
-/** A declaration like the components fixture's, with no Test command lines, so every command comes from discovery. */
+/** A declaration like the components fixture's, with no Test command lines, so every command comes from discovery; web depends on billing through its package.json. */
 export const UNCONFIGURED = [
   "## Components",
   "- billing: packages/billing",
-  "  - Depends on: shared",
   "- shared: packages/shared/",
   "- web: apps/web",
-  "  - Depends on: billing",
   "- docs: handbook",
   "- shared paths: package-lock.json, config/shared/",
   ""
 ].join("\n");
 
 export const BILLING_MANIFEST = `${JSON.stringify({ name: "billing", private: true, scripts: { test: "node ../../check.mjs billing" } }, null, 2)}\n`;
-export const WEB_MANIFEST = `${JSON.stringify({ name: "web", private: true, scripts: { test: "node ../../check.mjs web" } }, null, 2)}\n`;
+export const WEB_MANIFEST = `${JSON.stringify({ name: "web", private: true, scripts: { test: "node ../../check.mjs web" }, dependencies: { billing: "*" } }, null, 2)}\n`;
 
 /** A Git project whose components carry no test command, with package manifests in billing and web, and the root slice of the work initiative. */
 export async function discoveryProject(context, { config = workflow({ components: UNCONFIGURED, stack: null }), files = {} } = {}) {

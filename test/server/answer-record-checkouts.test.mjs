@@ -34,9 +34,11 @@ const DECLARATION = [
   `  - Test command: ${command("shared")}`,
   "- billing: packages/billing",
   `  - Test command: ${command("billing")}`,
-  "  - Depends on: shared",
   ""
 ].join("\n");
+// billing depends on shared through its package.json, as Prism derives it at the tested commit.
+const manifest = (name, dependencies = []) => `${JSON.stringify({ name, version: "1.0.0", dependencies: Object.fromEntries(dependencies.map((item) => [item, "*"])) }, null, 2)}\n`;
+const MANIFESTS = { "packages/shared/package.json": manifest("@shop/shared"), "packages/billing/package.json": manifest("@shop/billing", ["@shop/shared"]) };
 
 const verify = (root, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice: INITIATIVE, ...extra });
 
@@ -45,7 +47,7 @@ async function twoCheckouts(context) {
   const store = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-answer-checkouts-store-")));
   context.after(() => rm(store, { recursive: true, force: true }));
   const config = workflow({ components: DECLARATION, workspace: [`- Store: ${store}`, "- Repository: shop"] });
-  const root = await componentProject(context, { config, requirements: ["r.md#2"] });
+  const root = await componentProject(context, { config, files: MANIFESTS, requirements: ["r.md#2"] });
   await writePlanFile(root, `docs/plans/${INITIATIVE}/slice.md`, "# Work\n\n## Contract\n1. Shared values.\n\n## Changes\n- change `packages/shared/index.mjs`: `shared` (§1)\n");
   commitAll(root, "plan");
   const other = path.join(await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-answer-checkouts-other-"))), "other");

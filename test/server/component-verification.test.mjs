@@ -22,7 +22,12 @@ const { verificationBrief, verifySlice } = await import("../../dist/server/workf
 const { answerUserGate, readCoordinationState } = await import("../../dist/server/workflow/state.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));
 
-const verify = (root, slice, extra = {}) => verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+// A dependents' run prepares the components' code graphs before it picks the dependents, so a call that answers running is made again.
+const verify = async (root, slice, extra = {}) => {
+  let answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  while (answer?.status === "running") answer = await verifySlice({ projectRoot: root, initiative: INITIATIVE, slice, ...extra });
+  return answer;
+};
 const start = (root, slug) => update(root, [{ op: "set_status", slug, status: "in-progress" }]);
 
 // Verify a slice, allowing its command in the review browser when Prism asks.
@@ -258,10 +263,14 @@ test("clauses 18 and 19: a component folder that leads outside the project is re
   assert.deepEqual((await readCoordinationState({ projectRoot: linkedOut, initiative: INITIATIVE })).state?.pending ?? [], [], "no approval was asked");
   assert.deepEqual(await runs(), [], "the command did not run");
 
-  const linkedIn = await started(context);
+  // The folder is linked before the slice starts, so the run's changes cross no boundary and reach the approval, which the crossing check now precedes.
+  const linkedIn = await componentProject(context);
+  await planAndAccept(linkedIn, THREE);
   await mkdir(path.join(linkedIn, "lib"), { recursive: true });
   await rename(path.join(linkedIn, "packages/billing"), path.join(linkedIn, "lib/billing"));
   await symlink("../lib/billing", path.join(linkedIn, "packages/billing"));
+  commitAll(linkedIn, "link billing inside the project");
+  await start(linkedIn, "billing-totals");
   process.env.CLAUDE_CODE_REMOTE = "true";
   context.after(() => { delete process.env.CLAUDE_CODE_REMOTE; });
   const asked = await verify(linkedIn, "billing-totals");
@@ -324,7 +333,7 @@ test("clause 21: a slice's boundary follows the declaration recorded when it sta
   const web = await verifyAllowed(root, "web-pages");
   assert.equal(web.status, "passed", web.outputTail);
 
-  const moved = ["## Components", "- billing: packages", `  - Test command: ${command("billing", 1)}`, "- web: apps/web", "  - Depends on: billing", "- docs: handbook", "- shared paths: package-lock.json, config/shared/", ""].join("\n");
+  const moved = ["## Components", "- billing: packages", `  - Test command: ${command("billing", 1)}`, "- web: apps/web", "- docs: handbook", "- shared paths: package-lock.json, config/shared/", ""].join("\n");
   await writeFile(path.join(root, ".prism/workflow.md"), workflow({ components: moved }));
   const folderLater = await verifyAllowed(root, "billing-totals");
   assert.equal(folderLater.reason, "component_boundary", "a component folder widened after the start does not apply");
@@ -443,7 +452,7 @@ test("clauses 20 and 23: a slice started while the declaration was invalid or la
 
   const lacking = await componentProject(context);
   await planAndAccept(lacking, THREE);
-  await writeFile(path.join(lacking, ".prism/workflow.md"), workflow({ components: DECLARATION.replace(/- billing: packages\/billing\n(?: {2}- .*\n)*/, "").replace("  - Depends on: billing\n", "") }));
+  await writeFile(path.join(lacking, ".prism/workflow.md"), workflow({ components: DECLARATION.replace(/- billing: packages\/billing\n(?: {2}- .*\n)*/, "") }));
   await start(lacking, "billing-totals");
   await writeFile(path.join(lacking, ".prism/workflow.md"), workflow());
   await write(lacking, { "packages/billing/index.mjs": "export const total = 2;\n" });

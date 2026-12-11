@@ -2951,6 +2951,48 @@ prism-facts > dd {
   overflow-wrap: anywhere;
 }
 
+/* The label sits above the facts, as a field's label sits above its control. */
+prism-facts > .prism-facts-label {
+  grid-column: 1 / -1;
+  min-width: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  font-weight: var(--prism-font-weight-medium);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+/* The list layout: one item under another, each its name over its detail lines. */
+prism-facts[layout="list"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-4);
+}
+
+prism-facts[layout="list"] > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+prism-facts[layout="list"] > div > dt {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink);
+  font-size: var(--prism-font-size-md);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
+prism-facts[layout="list"] > div > dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- prism-claim: an agent avatar, the holder, the activity with its phase facet, and the time left ---------- */
 
 prism-claim {
