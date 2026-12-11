@@ -16,6 +16,8 @@ const privateData = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-c
 process.env.PLUGIN_DATA = privateData;
 delete process.env.CLAUDE_PLUGIN_DATA;
 delete process.env.CLAUDE_CODE_REMOTE;
+delete process.env.CLAUDE_CODE_REMOTE_SESSION_ID;
+delete process.env.PRISM_REVIEW_APP_REACHABLE;
 const { verificationBrief, verifySlice } = await import("../../dist/server/workflow/verification.mjs");
 const { answerUserGate, readCoordinationState } = await import("../../dist/server/workflow/state.mjs");
 test.after(() => rm(privateData, { recursive: true, force: true }));

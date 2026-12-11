@@ -9,6 +9,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { resolutionsOf, resolvedByLine } from "../server/workflow/gate-resolutions.mjs";
 import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
 
@@ -66,7 +67,7 @@ export async function openGates(projectRoot: string) {
       continue;
     }
     for (const gate of state.state?.pending ?? []) {
-      if (gate && typeof gate === "object" && typeof gate.id === "string") gates.push({ initiative, gate });
+      if (gate && typeof gate === "object" && typeof gate.id === "string") gates.push({ initiative, gate, state: state.state });
     }
   }
   return gates;
@@ -106,7 +107,17 @@ const approvalAnswer = (item: any, question: any) => `${approvalLine(item, quest
 const APPROVAL_ACT = "Act on each approval answer; an approval gate needs no resolve, since Prism recorded the answer in the artifact's status record, and get_artifact returns it as latestAnswer.";
 
 const gateLine = ({ initiative, gate }: { initiative: string; gate: any }, question = `"${gate.question}"`) => `- Gate ${gate.id} (${gate.kind}, initiative ${initiative}${gate.slice ? `, slice ${gate.slice}` : ""}): ${question}`;
-const gateAnswer = (item: any, question: any) => `${gateLine(item, question)} Answer: ${choiceText(item.gate)}.${noteText(item.gate.answer.note)}`;
+const gateAnswer = (item: any, question: any) => `${gateLine(item, question)} Answer: ${choiceText(item.gate)}.${noteText(item.gate.answer.note)}${item.resolution ? `\n  ${resolvedByLine(item.resolution)}` : ""}`;
+
+// Each answered gate carries its resolution, so the agent reads who resolved it and how strongly; a gate whose resolution cannot be read is delivered without it.
+async function withResolutions(projectRoot: string, items: any[]) {
+  const resolved = [];
+  for (const item of items) {
+    const resolutions = await resolutionsOf(projectRoot, item.initiative, [item.gate], item.state).catch(() => ({} as Record<string, any>));
+    resolved.push(resolutions[item.gate.id] ? { ...item, resolution: resolutions[item.gate.id] } : item);
+  }
+  return resolved;
+}
 
 // The context is a heading and sections, each an instruction, its gates, and an optional closing line.
 // A gate entry renders its line with the question text that the bound allows.
@@ -166,7 +177,7 @@ async function startedGates(projectRoot: string, environment: NodeJS.ProcessEnv,
     await approvals.receive([]);
     return null;
   }
-  const waiting = gates.filter(({ gate }: { gate: any }) => !gate.answer), answered = gates.filter(({ gate }: { gate: any }) => gate.answer);
+  const waiting = gates.filter(({ gate }: { gate: any }) => !gate.answer), answered = await withResolutions(projectRoot, gates.filter(({ gate }: { gate: any }) => gate.answer));
   const asked = approvals.items.filter(({ gate }: { gate: any }) => !gate.answer), approved = approvals.items.filter(({ gate }: { gate: any }) => gate.answer);
   const heading = gates.length ? "This session resumed while Prism user gates that it asked are open, and nothing waits on them now." : "This session started while Prism approval gates that this checkout asked are open, and nothing waits on them now.";
   const { text, shown } = bounded(heading, [
@@ -198,7 +209,7 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
   const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: hookInput.session_id });
   const own = !start || resumed ? await sessionGates(projectRoot, session, directory ?? noticeDirectory(environment)) : [];
   if (start) return startedGates(projectRoot, environment, own, resumed, hookInput);
-  const gates = own.filter(({ gate }) => gate.answer);
+  const gates = await withResolutions(projectRoot, own.filter(({ gate }) => gate.answer));
   const approvals = await approvalGates(projectRoot, environment);
   const approved = approvals.items.filter(({ gate }: { gate: any }) => gate.answer);
   let text = "";

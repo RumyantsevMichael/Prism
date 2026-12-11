@@ -25,7 +25,7 @@ When those inputs are missing, orchestration runs `ideate` first.
 
 `prism:ideate` starts with a roadmap entry, which stays an emerging work item until it cites Approved requirements and you confirm it ready.
 Before it writes any requirement, ideation asks you a round of at most five questions, each with a recommended answer, what the answer settles, and whether the item can become ready without it.
-You answer each question in the conversation or on the review app's Attention page.
+You answer each question on the review app's Attention page, on this or any machine that shares the records.
 Inside an orchestration, ideation returns an unanswered round to the orchestrator, which waits for your answers before it runs ideation again.
 Ideation records the links you give it, each research finding with its source, and research it could not do, and it records each architecture choice as a Draft ADR with at least two options, your preferred solution being one of them with your reason.
 When the requirements are Approved, ideation asks you to confirm the item ready, and when two items are one, an item holds independent parts, or an item is no longer wanted, it asks you to merge, split, or kill it.
@@ -287,19 +287,25 @@ The folder is where the command really runs once symbolic links are followed, so
 
 Prism runs no sandbox of its own: the command always runs directly under the Prism server, with your rights.
 Where the agent's harness runs its commands without a sandbox, the command runs without a question, and where the Prism server itself already runs inside the harness's sandbox, the command runs there as it is.
-Where the harness runs its agent's commands in a sandbox, or Prism cannot tell whether it does, the first run of a command in a folder on this machine asks you in the review browser to allow that exact command in that folder, because it would run outside that sandbox, and a changed command, or the same command in another folder, asks again.
+Where the harness runs its agent's commands in a sandbox, or Prism cannot tell whether it does, the first run of a command in a folder on this machine asks you to allow that exact command in that folder, because it would run with your full rights outside that sandbox, and a changed command, or the same command in another folder, asks again.
 Prism reads the harness's sandbox from `PRISM_HARNESS_SANDBOX` in the server's environment (`none`, `sandboxed`, or `inherited`), from the sandbox policy that Codex reports, or from Claude Code's `sandbox.enabled` setting, and each result carries it as `sandbox`.
 Where your sessions share Prism's personal server, which runs apart from the agent's harness, Prism reads these from the session's own environment, and a test command never runs inside the harness's sandbox, so `inherited`, or a sign that the harness started the session's Prism server in its sandbox, counts as `sandboxed` and asks.
-The question, in the review browser and in a cloud session's chat alike, names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
-An approval counts only when you allow the command in a review page that Prism serves on this machine: the Prism process that serves the page writes a record of your answer under `gate-answers/` in Prism's [application folder](shared-records.md), outside the project, before it records the answer in the coordination state.
-The record holds the question and the option you chose as the page showed them, and counts in every checkout on this machine whose coordination state holds that question, whichever checkout the page reads through.
-Prism keeps its own copy of each approval question in its plugin data when it asks, so an allow counts only when the page showed that question exactly, with Prism's own option labels: when an agent reworded the question or swapped its options in the project, Prism closes it with a reason saying that the question shown did not match the one Prism asked, asks a new one, and runs nothing.
-An approval question that an earlier Prism version asked and you have not yet allowed is asked again in the same way, while the approvals you already gave still count.
-An allow that only the coordination state holds, whether an agent wrote it into the project or you gave it on another machine, allows nothing: Prism closes that question with a reason saying that no answer in this machine's review app allowed the command, asks a new one, and returns `approval_needed` with the new question's id, running nothing.
-A decline, an answer with only a note, and a cloud session's chat answer count as before.
-A harness sandbox whose writable paths include Prism's application folder lets its agent write that record and so allow its own test commands, so keep the application folder out of the folders your harness lets its agent write.
+This ask is a `sandbox-exit` gate on Attention, and you answer it in a review app, on the machine that asked or on any other machine that shares the records.
+Where the session cannot reach a review app, as Prism reads it for [answering in the conversation](#answering-in-the-conversation), such as a Claude Code cloud session, the `approval_needed` result carries `chatApproval: true`, and the agent asks you in the conversation whether Prism may run that exact command in that folder.
+The agent passes your answer word for word as `chatApproval` with the gate, and Prism records it as an answer the agent quoted, which rests on the agent's word alone, closes the gate with the choice `allow`, and runs the command.
+Prism takes that quote only for an ask that this machine's verification made and still keeps, while its gate shows the question Prism asked: a quote for another machine's ask, or one left open by an earlier release, is refused, and a quote for a gate that an agent reworded counts for nothing, so Prism closes that gate, asks a new question, and runs nothing.
+Where a review app is reachable, or Prism cannot tell, Prism refuses `chatApproval`, and the agent waits for your answer in a review app instead; an agent never quotes your answer into this ask through a gate operation.
+The question names the command and the folder it runs in, project-relative, and never an absolute path of your machine.
+Your allow, in a review app or in the conversation, counts only on the machine whose verification asked, which keeps its asks in `sandbox-asks.json` in its review app folder, readable only by you.
+So the same records read on a teammate's machine ask again there, even though the gate and how it ended reach that machine through the record store.
+Prism keeps its own copy of each such question in this machine's `sandbox-asks.json` when it asks, and when you answer in this machine's review app, it keeps there the question and option as the page showed them.
+Your allow counts only when the page showed that question exactly, with Prism's own option labels: when an agent reworded the question or swapped its options, Prism closes the gate with a reason saying that the question shown did not match the one Prism asked, asks a new one, and runs nothing.
+Where the coordination state lives in the project, without a record store outside it, a sandboxed agent could write an answer there, so your allow counts only when this machine's review page kept what it showed as you answered: an allow that only the coordination state holds closes the gate with the reason `No answer in this machine's review app allowed this command, so Prism closed this gate and asks again.`, and Prism asks a new question and runs nothing.
+The machine keeps an allow it counted, and an ask still waiting for you, also while the folder is away for a while, such as on a branch switch or an unmounted drive.
+An approval that an earlier release of Prism kept in `verification-approvals.json` in its local plugin data still counts, and Prism never changes that file.
+Where an earlier release recorded your answer to a question still open in `verification-approvals.json` under `gate-answers/` in Prism's [application folder](shared-records.md), Prism compares the question and option that record shows with the question that release asked, as above, and never writes or removes such a record.
 An approval you gave before components existed still allows that command in the project root.
-Approvals stay in Prism's local plugin data, never in your repository.
+Each verification result and run record names the gate resolution that allowed its command in `allowedBy`, or `null` where no ask applied.
 The command runs with your shell in its folder and the environment of the Prism server, except `NODE_USE_ENV_PROXY`, which Prism sets only for its own downloads, and the plugin directories that the agent host sets for Prism, such as `CLAUDE_PLUGIN_DATA`.
 Prism refuses to run when a frozen acceptance test changed after the design was accepted.
 Before it asks for approval, Prism refuses a slice whose recorded component the repository no longer declares with `component_unknown`, one whose component and `## Stack` give no test command with `test_command_missing`, one whose working folder does not exist with `component_folder_missing`, and one whose component folder leads outside the project through a symbolic link with `component_folder_outside`.
@@ -532,9 +538,9 @@ Before anything is asked, Prism refuses as for a slice's [verification](#verific
 Each command of a result and of the run record carries `testCommand` `{ command, folder, component, chosenBy, gate, from }` as a slice's verification does, naming the first component that uses it, and `sandbox` `{ state, harness, source, kept }` for the calling harness.
 Where the harness runs its agent without a sandbox, or the Prism server runs inside that sandbox, the commands run without a question.
 Otherwise one approval question lists every command and folder that you have not allowed yet, with the components each one tests and why Prism asks, and the result is `approval_needed` with `commands`, each `{ command, folder, components, testCommand, sandbox }`, where `sandbox.kept` is `null` and `sandbox.reason` is `sandboxed` or `unknown`.
-In a cloud session the chat question names the same commands and folders, because Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
-Allowing it allows each listed command in its folder, as a slice's approval does, so later runs ask only about new commands or folders.
-An allow counts only from this machine's review page, as for a slice's approval, so an allow that only the coordination state holds closes that question and asks a new one.
+Prism asks a new question instead of reusing one that still asks about a command or folder this run does not need.
+You answer it in a review app, or in the conversation where no review app is reachable, as a slice's ask, and allowing it allows each listed command in its folder on the machine that asked, so later runs there ask only about new commands or folders.
+Each command in the result names the resolution that allowed it in `allowedBy`, or `null` for a declined command.
 Declining it marks the components of every listed command `declined` for this run, while the commands you allowed earlier still run, and the next run asks again.
 An answer with only a note returns `approval_unclear` and runs nothing.
 The dependents' runs of one work tree run one at a time, and a call while a scope's run is still going returns that run instead of asking again.
@@ -631,8 +637,43 @@ Start new work on a shipped initiative as a new initiative that references it.
 ## Questions and answers
 
 Each question that waits on you is recorded, and the review browser's Attention page lists it with the artifacts to inspect.
-You can answer there instead of in the conversation.
+Answer there, on this or any machine that shares the records; the agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](#answering-in-the-conversation) explains.
 See [Review browser](review-browser.md#attention) for how the agent receives the answer.
+
+### How a question ends
+
+A question ends in one of four ways, and Prism records which one beside the question, once, in a record that no later change rewrites.
+When you answer or withdraw it in the review app, Prism records that the review app took your answer, with its history entry, your name and checkout, and the machine it ran on.
+When an agent closes it without your answer, Prism records the agent's closing with its reason, the harness, the checkout, and the machine.
+When you answer it in the conversation where no review app can reach you, the agent records your words as it quoted them, and Prism records that an agent took your answer from the conversation, with the quote and the machine.
+When the initiative's autonomy decides a step or accepts a design by itself, Prism records that autonomy settled it, with the autonomy value and the record of who set autonomy to that value, as [Who set autonomy](#who-set-autonomy) describes.
+A question that an earlier release closed reads the same way from what that release kept: your browser answer or withdrawal, a decision under full autonomy, an answer the agent took from the conversation, or an agent's closing.
+Reading these questions, a shipped initiative's included, writes nothing.
+Each record names who recorded it and says how strongly it is proven: every record that Prism writes today rests on the word of the review app or agent that recorded it, on the machine it names, and no sign-in proves it yet.
+The agent reads each question's record with the coordination state, and its wait for your answer reports who resolved the question in a `Resolved by:` line.
+An agent cannot claim that you answered in the review app or that a sign-in proved an answer: Prism refuses such a change and records nothing.
+Each record belongs to one asking of its question, the question with the time it was asked, so a question reads only its own asking's record, and an answer or closing from an earlier asking under the same question id never stands for it.
+When two machines that share the record store each recorded how the same asking ended, the store sync keeps the same record on both, your answer in the review app over an answer the agent quoted, that over autonomy's decision, and that over an agent's closing, whichever machine's clock read earlier.
+An agent cannot close a question whose own asking already holds your answer from another machine, which the sync may bring before the question shows it.
+Some questions accept only your answer in the review app or an agent's closing: a ship's correctness question, an approval of a requirement or ADR, and a work item's question or proposal.
+The ask to run a test command outside a sandbox takes your quoted answer only through `verify_slice`, as [verification](#verification) describes.
+An approval of a requirement or ADR ends the same way and keeps its record beside the approval in the store.
+Your answer or withdrawal in the review app records the review app with its history entry and your name.
+A newer approval of the same file closes the earlier open one as an agent's closing that names the newer approval, and a ship that closes an open approval records an agent's closing that says the initiative shipped.
+`get_artifact` gives the latest answer's record in `latestAnswer.resolution`, and a wait on the file's approvals gives each answered or withdrawn approval its record.
+An approval answered before Prism recorded these reads the same way from the file's status record, and reading it writes nothing.
+
+### Answering in the conversation
+
+An agent records your answer from the conversation only where its session cannot reach a review app, because a quote rests on the agent's word alone.
+Prism reads that from the first of these that answers:
+
+1. `PRISM_REVIEW_APP_REACHABLE` in the environment of Prism's MCP server, `yes` or `no`, which you or your harness set in the harness's MCP server configuration.
+2. A Claude Code cloud session, which no review app reaches.
+3. A session that this machine's review app launched, which reaches it.
+
+When none of them answers, Prism cannot tell, so it refuses the quote, as it does where a review app is reachable, and the agent asks you to answer in a review app on this or any machine that shares the records.
+An agent never gives a question your choice without your quoted words, a ship's correctness question, an approval, and a work item's question never take a quote at all, and the ask to run a test command takes one only through `verify_slice`.
 
 ## Autonomy
 
@@ -650,6 +691,23 @@ A push, a ship, an approval, and a removal outside the record store are never un
 The run keeps each such choice as a closed decision question in the initiative's coordination state, with its options, the option it chose, and its reason.
 The review browser shows that decision with the other closed questions, so you can read what the run chose and undo it.
 Under conservative or broad autonomy, Prism refuses such a decision, and the run asks you instead.
+When broad or full autonomy accepts a design, the run records that acceptance as a closed design question that names the slice, with no choice on it, and a reason that reads `Broad autonomy accepted this design without asking.` or `Full autonomy accepted this design without asking.`.
+Under conservative autonomy, Prism refuses such an acceptance, and the run asks you at the design gate instead.
+Autonomy settles only design questions and decisions about undoable steps: Prism refuses a run's attempt to settle a ship's correctness question, an action you must take, or any other question by autonomy, and that question waits for you.
+
+### Who set autonomy
+
+Prism records each change of an initiative's autonomy, so you can tell who set the value that settled a question.
+When you change autonomy in the review app, Prism records your change with its history entry, your name and checkout, and the machine.
+An agent may change autonomy too, and Prism records that the agent set it, with its harness, checkout, and machine, since no answer of yours stands behind it.
+Where no review app can reach you, the agent may instead give your own words from the conversation, and Prism records that the agent set autonomy on your quoted words; elsewhere Prism refuses the quote and changes nothing.
+When the agent tries to change autonomy that you set in the review app, your value stays and Prism records nothing.
+Writing the value autonomy already has records nothing either.
+When Prism cannot write the record of an agent's change, for example because the record was written by a newer Prism that a store sync brought, it refuses the change with `setting_not_recorded`, and autonomy stays as it was.
+Prism keeps the newest 50 of these records per initiative beside its coordination state, and the store sync merges the records of every machine that shares the store.
+Each record of a question that autonomy settled names the record of who set autonomy then.
+Prism reads who set autonomy only from the record of the change in force: the record of your change in the review app while your value stands, and otherwise the newest record when it holds the value in force, so a record of another change never names the setter.
+Where no record holds the value in force, such as when autonomy changed before Prism recorded who set it, Prism reads who set it from what the coordination state kept: your change in the review app, an agent's stored value, or nobody for the default, conservative, and a question that autonomy settled then names no record.
 
 ## Changes you make in the review app
 

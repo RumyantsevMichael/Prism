@@ -436,6 +436,12 @@ const unlinkedMessage = (adrs: any) => `The initiative cannot ship while a Propo
 
 const ambiguousMessage = (adrs: any, outcome: any) => `A link in a slice.md could name ADRs at the same path in two or more scopes, none of them the scope of that slice.md, so the ship cannot tell which one it accepts${outcome}: ${adrs.map((adr: any) => `${adr.path} in scopes ${adr.scopes.join(", ")}`).join("; ")}. Keep the ADR in one of those scopes, or keep the slice.md in the scope of the one it means, then ask a new correctness gate and ship.`;
 
+/**
+ * The codes of the diagnostics that name work keeping an initiative from shipping, such as an open gate or an unfinished fix, rather than a problem with its records.
+ * Every other diagnostic of a derived entry says that a record cannot be read or breaks its format.
+ */
+export const SHIP_BLOCKER_CODES: ReadonlySet<string> = new Set(["open_work", "fixes_unfinished", "dependents_blocked", "adr_unlinked"]);
+
 const withoutGates = (work: any, exempt: any) => exempt.size ? { ...work, gates: work.gates.filter((gate: any) => !exempt.has(gate.id)) } : work;
 
 // Open work refuses ship before any leaf check, so it is reported whether or not the leaves are done or the initiative record is readable.
