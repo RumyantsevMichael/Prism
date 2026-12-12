@@ -112,6 +112,8 @@ const GOES_TO_TARGETS = [
   { value: "new-session@studio", label: "On studio", display: "New session · studio", detail: "Offline", reason: "studio is offline.", group: "new-session", consequence: "Starts a new orchestration session with your answer." }
 ];
 const goesToOf = (targets: any[], extra = "") => `<prism-goes-to targets="${html(JSON.stringify(targets))}"${extra}></prism-goes-to>`;
+// A reply's status line in a state, with words, a time a few minutes ago, and one action at its end.
+const noteStatusOf = (state: string, words: string, { at = false, action = "" }: { at?: boolean; action?: string } = {}) => `<prism-note-status state="${state}"${at ? ` datetime="${new Date(Date.now() - 2 * 60000).toISOString()}"` : ""}>${html(words)}${action ? `<prism-button slot="action" size="sm" variant="ghost" text="${html(action)}"></prism-button>` : ""}</prism-note-status>`;
 // A single choice of chips: the options in order, one of them chosen, and Recommended after one.
 const chipChoiceOf = (options: string[], { value = "", recommended = -1, label = "Answer options" }: any = {}) => `<prism-chip-choice label="${html(label)}"${value ? ` value="${html(value)}"` : ""}>${options.map((option, index) => `<prism-chip value="o${index}">${html(option)}${index === recommended ? `<span slot="meta">Recommended</span>` : ""}</prism-chip>`).join("")}</prism-chip-choice>`;
 
@@ -893,6 +895,16 @@ const third = 3;</code></pre></prism-code>`,
     thread: `<prism-note type="comment" state="open">${noteAuthor("Claude", { agent: true, item: "Export activity reports" })}<p>Which key signs the export?</p>${noteThread(3)}${noteActions()}<div slot="composer">${composerOf("")}</div></prism-note>`,
     "long-text": `<prism-note type="question" state="open" changed>${noteAuthor(LONG, { agent: true, item: LONG })}<p slot="on">Written on “${LONG}”</p><blockquote slot="earlier">${LONG}</blockquote><p>${LONG} ${LONG}</p>${noteThread(1)}${noteActions(true)}</prism-note>`,
     "unbroken-name": `<prism-note type="comment" state="addressed" collapsed>${noteAuthor(UNBROKEN, { agent: true, item: UNBROKEN })}<p>${UNBROKEN}</p>${noteThread(1)}</prism-note>`
+  },
+  "prism-note-status": {
+    held: noteStatusOf("held", "Goes with your answer to “Which item goes first?”", { action: "Send now" }),
+    pending: noteStatusOf("pending", "Only recorded: the person whose session it is continues the work.", { action: "Continue" }),
+    delivered: noteStatusOf("delivered", "Resumed Claude Code on vm", { at: true }),
+    reached: noteStatusOf("reached", "Read by Claude Code", { at: true }),
+    "not-reached": noteStatusOf("not-reached", "Nothing continued it: No harness is on this computer's PATH."),
+    action: noteStatusOf("held", "Goes with your answer to “Should links expire after one hour?”", { action: "Send now" }),
+    "long-text": `<div class="catalog-narrow">${noteStatusOf("held", `Goes with your answer to “${LONG}”`, { action: "Send now" })}</div>`,
+    "unbroken-name": `<div class="catalog-narrow">${noteStatusOf("delivered", `Resumed ${UNBROKEN}`, { at: true })}</div>`
   },
   "prism-mention": {
     item: `<p class="catalog-note">Ask <prism-mention kind="item">Export activity reports</prism-mention> first.</p>`,
