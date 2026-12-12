@@ -90,7 +90,7 @@ export async function readGateAsker(projectRoot: string, key: GateTarget, now = 
     launched: known && record!.launched === true,
     askedAt: known ? record!.askedAt as string : null,
     held: Object.values(liveHolds(record, now)).length > 0,
-    // The holder id of a session that wrote notes, which names it as a note's author or a mention does; null for a gate's asker.
+    // The holder id of the session that wrote notes or asked the gate, which names it as a note's author or a mention does; null for a record that names none.
     holder: known ? text(record!.holder) : null
   };
 }
@@ -109,11 +109,13 @@ export async function recordGateAskers(projectRoot: string, keys: GateTarget[]) 
     const machineId = await thisMachine().then((own) => own.id, () => null);
     const account = await thisClaudeAccount(process.env);
     const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt };
+    const { claimHolder } = await import("./slice-claims.mjs");
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);
-        // The record of a session that wrote notes names the session's holder id, by which a reply to it finds this record; earlier releases read it by schemaVersion alone.
-        const holder = key.initiative === undefined && typeof key.holder === "string" ? { holder: key.holder } : {};
+        // The record of a session that wrote notes names the session's holder id, by which a reply to it finds this record, and a gate's record names the holder id
+        // of the session that asked it, by which a reply to that session is held for the gate's answer; earlier releases read it by schemaVersion alone.
+        const holder = { holder: key.initiative === undefined && typeof key.holder === "string" ? key.holder : claimHolder() };
         await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, holds: liveHolds(previous) }, null, 2)}\n`);
       });
     }

@@ -1154,6 +1154,24 @@ export async function readCoordinationState({ projectRoot, initiative }: { proje
   return publicStateResult(resolved, await loadState(resolved.path));
 }
 
+/**
+ * A coordination state read as get_coordination_state returns it: each answered gate carries in its answer's notes what people wrote on the documents its artifacts name
+ * while it waited, and the replies held for its answer, which the stored state never holds.
+ */
+export async function withAnswerNotes(projectRoot: string, initiative: string, read: any) {
+  const pending = read?.state?.pending;
+  if (!Array.isArray(pending) || !pending.some((gate: any) => isRecord(gate) && isRecord(gate.answer))) return read;
+  const { answerNotes } = await import("./store-artifacts.mjs");
+  const gates = [];
+  for (const gate of pending) {
+    if (!isRecord(gate) || !isRecord(gate.answer)) { gates.push(gate); continue; }
+    const documents = Array.isArray(gate.artifacts) ? gate.artifacts.filter((item: any) => typeof item === "string") : [];
+    const notes = await answerNotes(projectRoot, { target: `gate:${initiative}/${gate.id}`, askedAt: gate.askedAt ?? null, answeredAt: gate.answer.answeredAt ?? null, documents });
+    gates.push({ ...gate, answer: { ...gate.answer, notes } });
+  }
+  return { ...read, state: { ...read.state, pending: gates } };
+}
+
 export async function validateCoordinationState({ projectRoot, initiative }: { projectRoot: string; initiative: string }) {
   return readCoordinationState({ projectRoot, initiative });
 }

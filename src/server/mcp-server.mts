@@ -47,7 +47,7 @@ import { SettingError } from "./workflow/setting-rules.mjs";
 import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { agentHostSettings } from "./review/review-app-client.mjs";
-import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
+import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState, withAnswerNotes } from "./workflow/state.mjs";
 import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs";
 import { InitiativeError, claimedByUpdate, getInitiative, initiativeAcknowledgement, initiativeWork, readInitiative, requireClaimedWork, updateInitiative } from "./workflow/initiative.mjs";
 import { RoadmapError, getRoadmap, readRoadmapRecord, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
@@ -720,7 +720,7 @@ async function callStateTool(name: string, argumentsValue: any) {
   const input = { ...argumentsValue, projectRoot };
   let resultValue;
   if (name === "get_coordination_state") {
-    resultValue = await readCoordinationState(input);
+    resultValue = await withAnswerNotes(projectRoot, argumentsValue.initiative, await readCoordinationState(input));
     resultValue = { ...resultValue, childAgents: childAgents(resultValue) };
     const history = await shippedHistory(projectRoot, argumentsValue.initiative);
     if (history) resultValue = { ...resultValue, shippedHistory: history };

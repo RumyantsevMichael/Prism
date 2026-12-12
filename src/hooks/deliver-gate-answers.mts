@@ -11,6 +11,7 @@ import { askedGates as sessionAskedGates, noticeDirectory } from "../server/work
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
+import { answerNoteLine } from "../server/workflow/gate-wait.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
@@ -207,6 +208,13 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
     ]);
     await approvals.receive(approved.filter((item: any) => shown(answers, item)));
     text = answers.text;
+    // What people wrote on each answered gate's documents while it waited goes with its answer, as many notes as the bound leaves room for.
+    const carried = [
+      ...gates.filter((item: any) => shown(answers, item)).map(({ initiative, gate }: any) => ({ gate, target: `gate:${initiative}/${gate.id}`, documents: Array.isArray(gate.artifacts) ? gate.artifacts : [] })),
+      ...approved.filter((item: any) => shown(answers, item)).map(({ artifact, gate }: any) => ({ gate, target: `approval:${gate.id}`, documents: [artifact.path] }))
+    ];
+    const notes = await answerNotesText(projectRoot, carried, MAX_CONTEXT_CHARACTERS - text.length - 1).catch(() => "");
+    if (notes) text = `${text}\n${notes}`;
   } else {
     await approvals.receive([]);
   }
@@ -217,6 +225,28 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
 }
 
 const shown = (answers: { shown: any[] }, item: any) => answers.shown.includes(item);
+
+const NOTES_HEADING = "People wrote these notes on the answered gates' documents while the gates waited; each goes with its gate's answer as the person's message to you, so answer in the note's thread with update_notes reply once you have acted on it:";
+const notesLeftOut = (count: number) => `… ${count} more ${count === 1 ? "note" : "notes"} left out; read them in the notes of the gates' documents with get_artifact.`;
+
+// The notes that the answered gates carry, one line each and named by their gate, cut to the room left with a line that counts the rest, or "" when they carry none.
+async function answerNotesText(projectRoot: string, carried: { gate: any; target: string; documents: string[] }[], room: number) {
+  const { answerNotes } = await import("../server/workflow/store-artifacts.mjs");
+  const lines: string[] = [];
+  for (const { gate, target, documents } of carried) {
+    const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer?.answeredAt ?? null, documents: documents.filter((item) => typeof item === "string") });
+    for (const note of notes) lines.push(answerNoteLine(note).replace(/^- /, `- With gate ${gate.id}: `));
+  }
+  if (!lines.length) return "";
+  const kept: string[] = [];
+  const length = (list: string[], left: number) => [NOTES_HEADING, ...list, ...(left ? [notesLeftOut(left)] : [])].join("\n").length;
+  for (const [index, line] of lines.entries()) {
+    if (length([...kept, line], lines.length - index - 1) > room) break;
+    kept.push(line);
+  }
+  if (!kept.length && length([], lines.length) > room) return "";
+  return [NOTES_HEADING, ...kept, ...(kept.length < lines.length ? [notesLeftOut(lines.length - kept.length)] : [])].join("\n");
+}
 
 // The delivered notes whose text, as deliveredText renders it, fits the room left; a note that does not fit is not taken, so it waits for the session's next Prism result or wait.
 function fitting(list: any[], room: number) {

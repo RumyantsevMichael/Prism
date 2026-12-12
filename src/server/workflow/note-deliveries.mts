@@ -3,7 +3,7 @@ import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { hostLabel } from "../review/workspace-identity.mjs";
-import { addDeliveryChanges, deliveryKey, goesToParts, noteFolderChanges, noteFolderEntries, sameAuthor } from "./artifact-notes.mjs";
+import { addDeliveryChanges, deliveryKey, goesToParts, noteFolderChanges, noteFolderEntries, sameAuthor, withAnswerGate } from "./artifact-notes.mjs";
 import { ARTIFACT_NOTES, NOTE_ID, wellFormedName } from "./artifact-paths.mjs";
 import { withArtifactLock, withFileLock, writeAtomically } from "./artifact-store.mjs";
 import type { GateTarget } from "./gate-askers.mjs";
@@ -213,7 +213,9 @@ async function waitingFor(base: string, session: string, items: Set<string>) {
         && goesToParts(thread.routes.get(key)?.goesTo)?.kind === "new-session" && items.has((await workItemOf(thread.first.author, to.id)) ?? "");
       // A teammate's reply that this computer only recorded waits for the person whose session it is, who continues it with Continue.
       const onlyRecorded = to.kind === "session" && change.state === "pending" && change.reason === TEAMMATE_REPLY;
-      const mine = to.kind === "session" ? !onlyRecorded && ((to.id === session && change.state !== "delivered") || forNewSession) : items.has(to.id) && thread.open;
+      // A reply held for the answer of a gate reaches the session with that answer, never on its own, until Send now or the gate's closing sends it on.
+      const held = to.kind === "session" && change.state === "pending" && withAnswerGate(thread.routes.get(key)?.goesTo) !== null;
+      const mine = to.kind === "session" ? !onlyRecorded && !held && ((to.id === session && change.state !== "delivered") || forNewSession) : items.has(to.id) && thread.open;
       if (!mine) continue;
       const reply = change.reply === null ? null : thread.replies.get(change.reply) ?? null;
       if (change.reply !== null && !reply) continue;
@@ -368,6 +370,9 @@ export function deliveredText(delivered: any[]) {
 
 /** The reason that a teammate's reply, or a reply to a teammate's session, is only recorded. */
 export const TEAMMATE_REPLY = "Only recorded: the person whose session it is continues the work.";
+/** Why a reply held for a gate's answer waits, and how it reached the session once that answer carried it. */
+export const HELD_REPLY = "Goes with the person's answer to the question the session asked about this document; nothing starts now.";
+export const WITH_ANSWER = "with the answer to its question";
 export const NO_RECORD = "Prism has no record of this session that would let it wake or resume it; the session reads the note if it calls Prism again.";
 const WAITING_IN_GATE = "The session waits on a gate in Prism, so it reads the note there.";
 const OPEN_SESSION = "The session is open; it reads the note with its next Prism call or the person's next prompt there.";
@@ -384,14 +389,16 @@ export type ReplyGoal =
   | { mode: "teammate" }
   | { mode: "running"; waiting: boolean; value: string | null }
   | { mode: "elsewhere"; host: string }
+  | { mode: "held"; value: string; gate: string; question: string }
   | { mode: "none"; reason: string };
 
 /** One continued delivery as an action's result names it: the session, the note and reply, its state and why, and where it went as { kind, machine } or null. */
 // launch names the launched session that a pending delivery waits on: the new orchestration session or the resumed launched session Prism started for it, else null.
-export interface ContinuedDelivery { session: string; note: string; reply: string | null; state: string; reason: string; goesTo: { kind: string; machine: string } | null; launch: string | null }
+export interface ContinuedDelivery { session: string; note: string; reply: string | null; state: string; reason: string; goesTo: { kind: string; machine: string } | { kind: "with-answer"; gate: string; question: string } | null; launch: string | null }
 
-const goalValue = (goal: ReplyGoal) => goal.mode === "target" ? goal.option.value : goal.mode === "running" ? goal.value : null;
+const goalValue = (goal: ReplyGoal) => goal.mode === "target" || goal.mode === "held" ? goal.mode === "target" ? goal.option.value : goal.value : goal.mode === "running" ? goal.value : null;
 const goalView = (goal: ReplyGoal, here: { id: string; host: string }) => {
+  if (goal.mode === "held") return { kind: "with-answer" as const, gate: goal.gate, question: goal.question };
   if (goal.mode === "target") return { kind: goal.option.kind, machine: goal.option.machine?.host ?? "another computer" };
   if (goal.mode === "running" && goal.value !== null) return { kind: "now", machine: here.host };
   return null;
@@ -446,6 +453,7 @@ export async function continueSent({ projectRoot, location, path: file, sent, go
 // How one session is reached on its goal: pending while it runs, is a teammate's, or waits for another computer or a new session; delivered by a wake or a resume; or not-reached with the reason.
 async function reach(projectRoot: string, session: string, subject: any, goal: ReplyGoal, startNewSession: (session: string) => Promise<{ initiative: string; host: string; launch: string | null }>, env: NodeJS.ProcessEnv): Promise<{ state: string; reason: string; launch?: string | null }> {
   if (goal.mode === "teammate") return { state: "pending", reason: TEAMMATE_REPLY };
+  if (goal.mode === "held") return { state: "pending", reason: HELD_REPLY };
   if (goal.mode === "none") return { state: "not-reached", reason: goal.reason };
   if (goal.mode === "elsewhere") return { state: "pending", reason: `The session ran on ${goal.host}, so this computer cannot tell whether it is open; it reads the note with its next Prism call.` };
   if (goal.mode === "running") return { state: "pending", reason: goal.waiting ? WAITING_IN_GATE : OPEN_SESSION };
@@ -498,4 +506,40 @@ async function reach(projectRoot: string, session: string, subject: any, goal: R
     await startAskerResume({ checkout: kept.checkout, host: kept.host, hostSessionId: kept.sessionId, resume: subject, env });
     return { state: "delivered", reason: HOW.resume };
   } catch (error) { return refused(error); }
+}
+
+// ---- Replies held for a gate's answer ----
+
+/**
+ * The deliveries held for a gate's answer in the notes of the store artifact at a location, or of one note there: each delivery to a session that is pending and whose latest route
+ * names a with-answer Goes to, as { note, reply, session, gate, sentBy }, with gate the target of the gate it waits for and sentBy the machine id of the computer that sent it.
+ */
+export async function heldDeliveries(projectRoot: string, location: string, note: string | null = null) {
+  const store = await recordStoreOf(projectRoot).catch(() => null);
+  if (!store?.external) return [];
+  const found = [];
+  const base = path.join(store.base, ARTIFACT_NOTES, ...location.split("/"));
+  const ids = note !== null ? [note] : ((await noteFolderEntries(base).catch(() => [])) as any[]).filter((entry) => entry.folder && NOTE_ID.test(entry.name)).map((entry) => entry.name);
+  for (const id of ids) {
+    const thread = await threadOf(path.join(base, id)).catch(() => null);
+    if (!thread) continue;
+    for (const [key, change] of thread.deliveries) {
+      if (change.to.kind !== "session" || change.state !== "pending") continue;
+      const route = thread.routes.get(key);
+      const gate = withAnswerGate(route?.goesTo);
+      if (gate) found.push({ note: id, reply: change.reply as string | null, session: change.to.id as string, gate, sentBy: route.by.machine.id as string });
+    }
+  }
+  return found;
+}
+
+/** Records each held delivery that its gate's answer carried as delivered with that answer, in its note's folder at a location. */
+export async function deliverWithAnswer(projectRoot: string, location: string, items: { note: string; reply: string | null; session: string }[]) {
+  if (!items.length) return;
+  const store = await recordStoreOf(projectRoot);
+  await withArtifactStoreLock({ store }, async () => {
+    const byNote = new Map<string, any[]>();
+    for (const item of items) byNote.set(item.note, [...(byNote.get(item.note) ?? []), { kind: "delivery", reply: item.reply, to: { kind: "session", id: item.session }, state: "delivered", reason: WITH_ANSWER }]);
+    for (const [note, values] of byNote) await addDeliveryChanges(store, path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note), values).catch(() => []);
+  }).catch((error) => { if (!(error instanceof StoreFormatError)) throw error; });
 }

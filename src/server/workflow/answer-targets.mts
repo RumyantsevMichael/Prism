@@ -31,8 +31,8 @@ export interface GoesToOption {
   label: string;
   consequence: string;
   reason: string | null;
-  group: "asker" | "new-session" | "running";
-  kind: "wake" | "resume" | "new-session" | "now";
+  group: "asker" | "new-session" | "running" | "answer";
+  kind: "wake" | "resume" | "new-session" | "now" | "with-answer";
   machine: { id: string; host: string; thisMachine: boolean } | null;
   online: boolean;
   seenAt: string | null;
@@ -124,6 +124,17 @@ export function answerTargets(asker: TargetAsker, here: TargetsHere, computers: 
     options.push({ consequence: consequences["new-session"], value: `new-session@${record.machine.id}`, label: `On ${record.machine.host}`, reason, group: "new-session", kind: "new-session", machine: elsewhere(record), online: record.online, seenAt: record.seenAt, display: `New session · ${record.machine.host}`, detail: record.online ? "Online" : "Offline" });
   }
   return options;
+}
+
+/**
+ * The Goes to option that holds a reply for the answer of a gate that the session asked about the note's document, by the gate's target and question:
+ * the reply goes to the session with that answer, in the answer's one continuation, and nothing starts now.
+ */
+export function withAnswerTarget(target: string, question: string): GoesToOption {
+  return {
+    value: `with-answer@${target}`, label: `With your answer to “${question}”`, consequence: `Goes with your answer to “${question}”; nothing starts now.`, reason: null,
+    group: "answer", kind: "with-answer", machine: null, online: true, seenAt: null, display: "With your answer", detail: `Goes with your answer to “${question}”`
+  };
 }
 
 /** The preset of the targets: the first available option, or null when none is. */

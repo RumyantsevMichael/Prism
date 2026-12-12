@@ -40,7 +40,19 @@ export function answerText(gate: any) {
   const { choice, note } = gate.answer;
   const label = choice === null ? "a free answer" : gate.options?.find((option: any) => option.id === choice)?.label ?? choice;
   const recorded = gate.kind === "approval" ? choice === "approve" ? ` Prism recorded ${gate.status} for ${gate.artifact ?? "the artifact"} and rewrote its status lines in the store.` : ` The recorded status of ${gate.artifact ?? "the artifact"} stays as it was.` : "";
-  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}`;
+  const notes = Array.isArray(gate.answer.notes) && gate.answer.notes.length ? `\n${answerNotesText(gate.answer.notes)}` : "";
+  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}${notes}`;
+}
+
+// A person's text is quoted as JSON, so it cannot start a line of its own in the text.
+const quotedText = (value: any) => JSON.stringify(String(value ?? "")).replace(/[\u007f-\u009f\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** One line of an answer's note: who wrote it, in which note and reply, its text, and whether it was a reply held for this answer. */
+export const answerNoteLine = (item: any) => `- ${quotedText(item.author?.name ?? "a person")} in note ${item.note}${item.reply ? ` (reply ${item.reply})` : ""}${item.held ? ", held for this answer" : ""}: ${quotedText(item.text)}`;
+
+/** The lines that tell an agent what people wrote on a gate's documents while it waited, which go with the answer as the person's messages. */
+export function answerNotesText(notes: any[]) {
+  return ["People wrote these notes on the gate's documents while it waited; each goes with this answer as the person's message to you, so answer in the note's thread with update_notes reply once you have acted on it:", ...notes.map(answerNoteLine)].join("\n");
 }
 
 /**
@@ -159,12 +171,33 @@ export const HOLD_LEASE_MS = 15000;
 // Without knownEntries the wait holds the ids the session was shown at its first valid read, or every entry then before the session's starting point exists.
 // An artifact wait reads the artifact's approval gates instead: it takes no notices and never ends on the person's changes, which an initiative records.
 // An artifact wait that returns answers is how the checkout that asked them receives them, so the prompt hook does not hand them to it again.
+// An answered gate carries what people wrote on its documents while it waited, and the replies held for its answer, in its answer's notes.
 export async function waitForUserGates(input: any) {
-  const result = await waitOnGates(input);
+  const result: any = await waitOnGates(input);
   if (result.status === "answered" && typeof input.artifact === "string" && input.artifact) {
     await forgetAskedGates(input.projectRoot, result.answered.map((gate: any) => gate.id), input.deliveredDirectory ? { directory: input.deliveredDirectory } : {}).catch(() => {});
   }
+  if (result.status === "answered") {
+    const answered = [];
+    for (const gate of result.answered) answered.push(await withAnswerNotes(input.projectRoot, gate, input));
+    return { ...result, answered };
+  }
   return result;
+}
+
+/**
+ * An answered gate with its answer's notes, as answerNotes gives them: an initiative's gate names its documents in artifacts, an approval gate's document
+ * is the artifact the wait reads, and a question gate's is the artifact its note is on.
+ */
+export async function withAnswerNotes(projectRoot: string, gate: any, { initiative, artifact }: { initiative?: any; artifact?: any }) {
+  if (!gate?.answer) return gate;
+  const { answerNotes, GATE_TARGET } = await import("./store-artifacts.mjs");
+  const onArtifact = typeof artifact === "string" && artifact;
+  const target = onArtifact ? gate.kind === "approval" ? `approval:${gate.id}` : gate[GATE_TARGET] : `gate:${initiative}/${gate.id}`;
+  if (typeof target !== "string") return gate;
+  const documents = onArtifact ? [artifact] : Array.isArray(gate.artifacts) ? gate.artifacts.filter((item: any) => typeof item === "string") : [];
+  const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer.answeredAt ?? null, documents });
+  return { ...gate, answer: { ...gate.answer, notes } };
 }
 
 async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 60000, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true, deliveries = null }: { projectRoot: string; initiative: string; artifact: any; scope: any; gateIds: any; maxWaitMinutes?: any; signal: any; onProgress: any; heartbeatMs?: number; pollMs?: number; settleMs?: number; knownEntries: any; notices?: any; watchChanges?: boolean; leaseMs?: any; holdAskers?: boolean; deliveries?: { session: string; items: string[] } | null }) {
