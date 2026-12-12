@@ -1,3 +1,4 @@
+import { withAnswerReader } from "../workflow/note-deliveries.mjs";
 import { createServer } from "node:http";
 import { arrangeGroups, GROUP_LIMIT, groupNameOf, joinGroup, openerOf } from "./public/views/tab-groups.js";
 import { randomBytes } from "node:crypto";
@@ -2323,7 +2324,8 @@ export async function startReviewServer(options: any = {}) {
   const prefix = `/session/${token}`;
   let review: any;
   // A request answers a browser, never a tool call, so no store access in it moves a checkout's artifacts, even on a server that a tool call started.
-  const server = createServer((request, response) => outsideToolCall(async () => {
+  // Nor does a request read gates' answers as the session of the tool call that started the server, so a page read never settles a held reply.
+  const server = createServer((request, response) => withAnswerReader(null, () => outsideToolCall(async () => {
     try {
       if (!isTrustedHost(request.headers.host)) {
         send(response, 403, "Unknown host");
@@ -2342,7 +2344,7 @@ export async function startReviewServer(options: any = {}) {
         send(response, 400, error.message);
       }
     }
-  }));
+  })));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port ?? 0, "127.0.0.1", resolve);
