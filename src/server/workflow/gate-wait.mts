@@ -171,7 +171,7 @@ export const HOLD_LEASE_MS = 15000;
 // Without knownEntries the wait holds the ids the session was shown at its first valid read, or every entry then before the session's starting point exists.
 // An artifact wait reads the artifact's approval gates instead: it takes no notices and never ends on the person's changes, which an initiative records.
 // An artifact wait that returns answers is how the checkout that asked them receives them, so the prompt hook does not hand them to it again.
-// An answered gate carries what people wrote on its documents while it waited, and the replies held for its answer, in its answer's notes.
+// An answered gate carries what people wrote on its documents while it waited, and the replies held for its answer, in its answer's notes, when they wrote any.
 export async function waitForUserGates(input: any) {
   const result: any = await waitOnGates(input);
   if (result.status === "answered" && typeof input.artifact === "string" && input.artifact) {
@@ -197,7 +197,7 @@ export async function withAnswerNotes(projectRoot: string, gate: any, { initiati
   if (typeof target !== "string") return gate;
   const documents = onArtifact ? [artifact] : Array.isArray(gate.artifacts) ? gate.artifacts.filter((item: any) => typeof item === "string") : [];
   const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer.answeredAt ?? null, documents });
-  return { ...gate, answer: { ...gate.answer, notes } };
+  return notes.length ? { ...gate, answer: { ...gate.answer, notes } } : gate;
 }
 
 async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 60000, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true, deliveries = null }: { projectRoot: string; initiative: string; artifact: any; scope: any; gateIds: any; maxWaitMinutes?: any; signal: any; onProgress: any; heartbeatMs?: number; pollMs?: number; settleMs?: number; knownEntries: any; notices?: any; watchChanges?: boolean; leaseMs?: any; holdAskers?: boolean; deliveries?: { session: string; items: string[] } | null }) {

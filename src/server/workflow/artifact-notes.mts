@@ -766,12 +766,12 @@ const questionTarget = (scope: any, address: any, gate: string) => {
   return `note-gate:${scope.label}:${folder === "" ? location : location.slice(folder.length + 1)}#${gate}`;
 };
 
-// A returned question note whose gate was answered carries in its answer what people wrote on the artifact while it waited.
+// A returned question note whose gate was answered carries in its answer's notes what people wrote on the artifact while it waited, when they wrote any.
 function withAnswerNotes(returned: any, entries: { note: any }[], scope: any, address: any) {
   const gate = returned.gate;
   if (!gate?.answer) return returned;
   const notes = notesWritten(entries, { since: gate.askedAt ?? null, until: gate.answer.answeredAt ?? null, target: questionTarget(scope, address, gate.id) });
-  return { ...returned, gate: { ...gate, answer: { ...gate.answer, notes } } };
+  return notes.length ? { ...returned, gate: { ...gate, answer: { ...gate.answer, notes } } } : returned;
 }
 
 
