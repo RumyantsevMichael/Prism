@@ -193,3 +193,21 @@ test("a page request to a review server that a tool call started reads answers w
   await get(base, `api/artifact?path=${encodeURIComponent(PLAN)}`);
   assert.equal((await states()).at(-1), "pending", "a browser request is not the session reading the answer");
 });
+
+test("two reads of one session that run at once, its prompt hook's and its answer read's, give an answered question's held reply as new once", { skip: posixOnly }, async (context) => {
+  const { s, review, agent, note, holder, version } = await replyProject(context, { plans: HOLD });
+  const { note: questionNote, gate } = await askQuestion(agent, version);
+  assert.equal((await reply(review, note, "Two days.")).status, 200);
+  await answerHeld(review, gate);
+  await settled(() => s.starts(), (list) => list.length === 1);
+  // The hook reads this computer's review app folder, as the server does, so both keep the session's record in one place.
+  assert.ok(s.env.PRISM_REVIEW_APP_DIR, "the server's review app folder is named");
+  const prompt = () => Readable.from([JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: CLAUDE_SESSION, cwd: s.root, prompt: "Prism: the person answered your question" })]);
+  const hook = async () => (await deliverGateAnswers({ input: prompt(), environment: s.env }))?.hookSpecificOutput?.additionalContext ?? "";
+  const [first, second, read] = await Promise.all([hook(), hook(), noteOf(agent, questionNote)]);
+  const asNew = [first, second].map((out) => out.split("\"Two days.\"").length - 1).reduce((sum, count) => sum + count, 0)
+    + given(read.gate).filter(([text, held, already]) => text === "Two days." && held && !already).length;
+  assert.equal(asNew, 1, `the reply is given as new exactly once:\n${first}\n---\n${second}\n---\n${JSON.stringify(given(read.gate))}`);
+  const delivery = await deliveryOf(agent, note, "Two days.", holder);
+  assert.deepEqual([delivery.state, delivery.reason], ["delivered", WITH_ANSWER]);
+});

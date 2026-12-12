@@ -235,11 +235,15 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
     await approvals.receive(approved.filter((item: any) => shown(answers, item)));
     text = answers.text;
     const room = MAX_CONTEXT_CHARACTERS - text.length - 1;
-    const notes = answerNotesText(lines, room);
-    if (notes) text = `${text}\n${notes}`;
     // Only the held replies that the context shows go with their answer now; the rest stay pending for a later prompt or read.
+    // They are recorded before the text is written, and one that another read of the session gave meanwhile is left out, so the session gets it only once.
     const { settleHeldNotes } = await import("../server/workflow/artifact-notes.mjs");
-    await settleHeldNotes(keptNoteLines(lines, room).map((line) => line.item)).catch(() => {});
+    const kept = keptNoteLines(lines, room);
+    const taken = await settleHeldNotes(kept.map((line) => line.item), { directory: deliveryDirectory(environment) }).catch(() => new Set<any>());
+    // Leaving lines out only shortens the text, and the kept lines stay the ones settled, so a held reply that now fits is not shown without being recorded.
+    const left = lines.filter((line) => !taken.has(line.item)).length, shownLines = kept.filter((line) => !taken.has(line.item));
+    const notes = left ? renderNoteLines(shownLines, left - shownLines.length) : "";
+    if (notes) text = `${text}\n${notes}`;
   } else {
     await approvals.receive([]);
   }
