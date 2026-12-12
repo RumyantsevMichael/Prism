@@ -61,7 +61,8 @@ jobs:
           retention-days: 3
 
   # A pull request leaves out the test files it cannot affect or that main catches soon enough: browser files on Windows,
-  # and on Linux the files that check the whole review app at once unless the pull request changes the review app or what those checks read.
+  # browser files on Linux when every changed path is a non-runtime doc, skill, or metadata file (NON_BROWSER_SAFE_PATHS),
+  # and otherwise on Linux the files that check the whole review app at once unless the pull request changes the review app or what those checks read.
   # A test file that the pull request adds or edits runs on both systems whatever is left out, so a new browser file meets Windows before it merges.
   # A push to main, the nightly run, and a release run (with source_ref) leave out nothing.
   test-selection:
@@ -101,6 +102,42 @@ jobs:
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
           echo "keep=$keep" >> "$GITHUB_OUTPUT"
 
+  # Build dist/ once and share it with every downstream test and smoke job instead of repeating npm ci and tsc on every runner.
+  build-dist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-native-build-${{ runner.os }}-${{ hashFiles('scripts/native-build/package-lock.json', 'src/native-runtime/package-lock.json') }}
+          restore-keys: |
+            npm-native-build-${{ runner.os }}-
+
+      - name: Build the runtime
+        run: |
+          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
+          npm run build:native
+          npm run check:native
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
   # The server tests, browser tests included, run in four shards on Linux and eight on Windows, since one runner takes about half an hour for them on Linux and about two hours on Windows.
   # The plugin runs on whatever Node the user has, and a Node 24 minor release changed how readline ends lines,
   # so the Linux shards run on the newest Node 24 and the Windows shards on Node 22, the oldest the plugin supports.
@@ -109,8 +146,8 @@ jobs:
   # scripts/test-shard.mjs balances each system's shards by that system's file durations, test/server/durations.win32.json on Windows and test/server/durations.json on Linux.
   # The collected durations only balance the shards, so the shards run without them when that job fails or is cancelled; they balance by the committed tables then.
   server-tests:
-    needs: [shard-durations, test-selection]
-    if: ${{ !cancelled() && needs.test-selection.result == 'success' }}
+    needs: [build-dist, shard-durations, test-selection]
+    if: ${{ !cancelled() && needs.build-dist.result == 'success' && needs.test-selection.result == 'success' }}
     name: server tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
     strategy:
       fail-fast: false
@@ -138,10 +175,22 @@ jobs:
           check-latest: ${{ matrix.os == 'ubuntu-latest' }}
 
       - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+
+      - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           name: shard-durations
           path: shard-durations
+
+      - name: Determine whether this shard runs browser tests
+        id: plan
+        run: |
+          needs_browser=$(PRISM_TEST_DURATIONS_DIR=shard-durations node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" --has-browser)
+          echo "needs_browser=$needs_browser" >> "$GITHUB_OUTPUT"
+          echo "Shard needs browser: $needs_browser"
 
       # Windows creates processes and small files much more slowly than Linux, and the tests create many of both in the temporary folder, mostly Git stores.
       # A Dev Drive (ReFS, which Defender scans asynchronously) for the temporary folder makes that cheaper.
@@ -158,16 +207,27 @@ jobs:
           "TEMP=$drive\tmp" >> $env:GITHUB_ENV
           "TMP=$drive\tmp" >> $env:GITHUB_ENV
 
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        if: steps.plan.outputs.needs_browser == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-chromium-${{ runner.os }}-1.63.0
+
       # The review app's browser tests run in Chromium through a global Playwright, which is not a repository dependency.
       - name: Install Playwright for the browser tests
-        run: npm install -g playwright@1.63.0
+        if: steps.plan.outputs.needs_browser == 'true'
+        run: |
+          npm install -g playwright@1.63.0
+          echo "PRISM_PLAYWRIGHT_PATH=$(npm root -g)/playwright" >> "$GITHUB_ENV"
 
       - name: Install Chromium with its system dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.plan.outputs.needs_browser == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Install Chromium
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && steps.plan.outputs.needs_browser == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
       # A test or test file that hangs fails after twenty minutes instead of holding the runner; the bound covers a whole file, whose tests run one after another.
@@ -180,9 +240,6 @@ jobs:
         run: |
           node --version
           mkdir -p "$RUNNER_TEMP/test-durations"
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
           node scripts/test-shard.mjs --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }} --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000 ${{ runner.os == 'Windows' && '--test-concurrency=2' || '' }}
 
       - uses: actions/upload-artifact@v4
@@ -198,7 +255,8 @@ jobs:
   # here they run one file at a time with no other test beside them, so the runner's other work does not count toward the bound.
   # scripts/test-shard.mjs names these files in TIMING_FILES.
   timing-tests:
-    needs: test-selection
+    needs: [build-dist, test-selection]
+    if: ${{ !cancelled() && needs.build-dist.result == 'success' && needs.test-selection.result == 'success' }}
     name: timing tests (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -218,24 +276,44 @@ jobs:
         with:
           node-version: '22'
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+
+      - name: Determine whether timing tests run browser tests
+        id: plan
+        run: |
+          needs_browser=$(node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" --has-browser)
+          echo "needs_browser=$needs_browser" >> "$GITHUB_OUTPUT"
+          echo "Timing run needs browser: $needs_browser"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        if: steps.plan.outputs.needs_browser == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-chromium-${{ runner.os }}-1.63.0
+
       - name: Install Playwright for the browser tests
-        run: npm install -g playwright@1.63.0
+        if: steps.plan.outputs.needs_browser == 'true'
+        run: |
+          npm install -g playwright@1.63.0
+          echo "PRISM_PLAYWRIGHT_PATH=$(npm root -g)/playwright" >> "$GITHUB_ENV"
 
       - name: Install Chromium with its system dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.plan.outputs.needs_browser == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Install Chromium
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && steps.plan.outputs.needs_browser == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
       - name: Test the wall-clock bounds alone
         env:
           PRISM_REQUIRE_BROWSER: "1"
         run: |
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
           node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000
 
   checks:
@@ -249,6 +327,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-native-build-${{ runner.os }}-${{ hashFiles('scripts/native-build/package-lock.json', 'src/native-runtime/package-lock.json') }}
+          restore-keys: |
+            npm-native-build-${{ runner.os }}-
 
       # dist/ is generated from src/ and not committed, so every job that runs the plugin builds it first.
       - name: Build the runtime
@@ -477,6 +562,7 @@ jobs:
 
   # The smoke tests start Prism's tools and hooks in real Claude Code and Codex on Windows.
   windows-smoke:
+    needs: [build-dist]
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -491,14 +577,13 @@ jobs:
         with:
           node-version: '22'
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
+
       - name: Install Claude Code and Codex
         run: npm install -g @anthropic-ai/claude-code @openai/codex@0.147.0
-
-      - name: Build the runtime
-        run: |
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
 
       # npm starts both CLIs through .cmd shims, which Node cannot spawn without a shell, so the smoke test runs their real entry points.
       - name: Smoke-test Prism tools and hooks in real Claude Code and Codex on Windows
@@ -512,6 +597,7 @@ jobs:
   # A failure here is about a Codex release rather than a pull request's change, so it runs each night and in each release run, not on pull requests or pushes;
   # it stays out of the validate and windows checks, yet its failure fails the nightly run, which is reported like a failure on main, and the release run.
   latest-codex-smoke:
+    needs: [build-dist]
     if: ${{ github.event_name == 'schedule' || inputs.source_ref }}
     name: latest Codex smoke test (${{ matrix.os }})
     strategy:
@@ -532,11 +618,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build the runtime
-        run: |
-          npm ci --prefix scripts/native-build --ignore-scripts --no-audit --no-fund
-          npm ci --prefix src/native-runtime --ignore-scripts --no-audit --no-fund
-          npm run build:native
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-dist
+          path: dist
 
       # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the checks and windows-smoke jobs;
       # the model turn itself runs on the latest Codex through CODEX_BIN.
@@ -560,7 +645,7 @@ jobs:
 
   # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.
   validate:
-    needs: [checks, test-selection, server-tests, timing-tests, windows-smoke]
+    needs: [build-dist, checks, test-selection, server-tests, timing-tests, windows-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -572,7 +657,7 @@ jobs:
           for result in $RESULTS; do [ "$result" = success ] || exit 1; done
 
   windows:
-    needs: [test-selection, server-tests, timing-tests, windows-smoke]
+    needs: [build-dist, test-selection, server-tests, timing-tests, windows-smoke]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
