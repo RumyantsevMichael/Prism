@@ -585,9 +585,10 @@
   min-width: 0;
 }
 
+/* The hint wraps beside the buttons rather than taking a row of its own, so a long send hint keeps the reply box close to the popover's foot. */
 .note-composer-hint {
   display: inline-flex;
-  flex: 1 1 auto;
+  flex: 1 1 12em;
   align-items: center;
   gap: var(--prism-space-1);
   min-width: 0;

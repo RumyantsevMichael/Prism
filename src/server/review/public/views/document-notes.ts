@@ -740,14 +740,13 @@ class Controller {
     }
   }
 
-  // A waiting question's popover opens once its answer listing is read, and an agent's note's once its reply targets are, so either shows its Goes to line from the start.
+  // A waiting question's popover opens once its answer listing is read, so it shows its Goes to line from the start.
   openNotes(ids: string[]) {
     if (this.narrow) return;
     const unread = this.notes.filter((note) => ids.includes(note.id) && note.gate?.status === "pending" && !gateListings.has(this.gateTarget(note.gate.id)));
-    const untargeted = this.notes.filter((note) => ids.includes(note.id) && note.gate?.status !== "pending" && this.authorSession(note) && !targetReads.has(targetsKey(this.target(note.id), [])));
-    if ((!unread.length && !untargeted.length) || !this.options.actionApi) return this.showNotes(ids);
+    if (!unread.length || !this.options.actionApi) return this.showNotes(ids);
     this.view.open = { kind: "notes", ids };
-    const read = Promise.all([...unread.map((note) => this.loadListing(note.gate.id)), ...untargeted.map((note) => this.loadTargets(this.target(note.id), []))]);
+    const read = Promise.all(unread.map((note) => this.loadListing(note.gate.id)));
     void Promise.race([read, new Promise((resolve) => setTimeout(resolve, LISTING_WAIT_MS))]).then(() => {
       if (this.active && this.view.open?.kind === "notes" && this.view.open.ids.join() === ids.join()) this.showNotes(ids);
     });
@@ -765,7 +764,7 @@ class Controller {
       const popover = this.popover(`note:${note.id}`, `${note.type === "question" ? "Question" : "Note"} on ${this.noteSection(note)}`);
       popover.append(this.noteElement(note, { popover: true }));
       // A supplied note takes no reply, since no session waits on it, and a waiting question takes its answer inside its note.
-      if (!note.supplied && note.gate?.status !== "pending") popover.append(this.replyComposer(note, { slot: "foot" }));
+      if (!note.supplied && note.gate?.status !== "pending") this.footComposer(note, popover);
       const anchor = this.anchorOf(note);
       if (!anchor) { this.popovers.delete(`note:${note.id}`); popover.remove(); continue; }
       popover.anchorTo(anchor, this.column());
@@ -773,6 +772,16 @@ class Controller {
       if (note.replies?.length) requestAnimationFrame(() => { const body = popover.querySelector(".prism-popover-body"); if (body) body.scrollTop = body.scrollHeight; });
     }
     this.markCurrent();
+  }
+
+  // The reply box at a popover's foot; an agent's note's shows once its reply targets are read, so its Goes to line shows from the start.
+  footComposer(note: any, popover: HTMLElement) {
+    const target = this.target(note.id);
+    const append = () => {
+      if (popover.isConnected && !popover.querySelector(`[data-composer="reply:${CSS.escape(note.id)}"]`)) popover.append(this.replyComposer(note, { slot: "foot" }));
+    };
+    if (!this.authorSession(note) || targetReads.has(targetsKey(target, [])) || !this.options.actionApi) return append();
+    void Promise.race([this.loadTargets(target, []), new Promise((resolve) => setTimeout(resolve, LISTING_WAIT_MS))]).then(append);
   }
 
   drawHeaderIndex() {
