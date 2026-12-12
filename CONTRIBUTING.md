@@ -175,6 +175,9 @@ Run the review-server tests after a server or UI change:
 npm test
 ```
 
+Run `npm run test:unit` to run only the fast in-memory server unit tests without starting servers, browsers, or temporary repositories.
+Both `npm test` and `npm run test:unit` run `scripts/check-dist-fresh.mjs` first so stale `dist/` output fails fast before tests start, and setting `PRISM_SKIP_DIST_CHECK=1` bypasses that check when needed.
+
 The review app's browser tests run the real review page in Chromium through an installed Playwright, local or global, and skip with an install hint when there is none.
 CI installs `playwright@1.63.0` and Chromium and sets `PRISM_REQUIRE_BROWSER=1`, under which a missing browser fails the run instead of skipping the browser tests.
 Set the same variable locally to make sure the browser tests ran:
@@ -193,7 +196,8 @@ Every shard of a run reads that one collected table, so they all compute the sam
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
 A push to `main`, the nightly Validate run, and a release run test everything, but a pull request leaves out tests that `main` still covers within a day, so its run stays short.
 On Windows a pull request runs no browser test file, which is any test file that reaches `test/server/fixtures/kit-browser.mjs` through its imports, because Linux checks the same pages on every pull request.
-On Linux it runs the files that check the whole review app at once, the layout check and the mockup comparisons named in `UI_SWEEP_FILES` in `scripts/test-shard.mjs`, only when it changes a path in `UI_PATHS` in `scripts/test-selection.mjs`, such as the review app's code, the demo and mockups, or the test fixtures.
+On Linux it skips browser files as well as the whole-app sweep checks when every changed path matches `NON_BROWSER_SAFE_PATHS` in `scripts/test-selection.mjs`, covering only non-runtime documentation, skills, legal notices, and issue or pull request templates.
+Otherwise on Linux it runs the files that check the whole review app at once, the layout check and the mockup comparisons named in `UI_SWEEP_FILES` in `scripts/test-shard.mjs`, only when it changes a path in `UI_PATHS` in `scripts/test-selection.mjs`, such as the review app's code, the demo and mockups, or the test fixtures.
 Add a new whole-app check to `UI_SWEEP_FILES`, and a path that such a check reads to `UI_PATHS`.
 A test file that the pull request adds or edits runs on both systems whatever is left out, so a new or changed browser test meets Windows before it merges.
 The model-turn smoke test on the latest Codex runs only in the nightly and release runs, since its failures come from Codex releases rather than from a pull request.
@@ -449,7 +453,8 @@ Shared source unit, index, and worker message types live in `src/server/reposito
 Edit runtime sources under `src/`, then regenerate the complete runtime tree under `dist/`.
 The build compiles TypeScript and copies the remaining JavaScript, browser assets, and runtime registries.
 `dist/` is ignored, so commit only the sources.
-CI builds `dist/` in every job that runs the plugin, and each release package ships the generated JavaScript, so users do not need a TypeScript compiler.
+CI builds `dist/` once in the `build-dist` job to share with downstream test and smoke jobs (and in the `checks` job), and each release package ships the generated JavaScript, so users do not need a TypeScript compiler.
+CI shards also cache Playwright Chromium and install Playwright only when `scripts/test-shard.mjs --has-browser` reports that the shard will run browser tests.
 
 ```bash
 npm ci --prefix src/native-runtime --ignore-scripts

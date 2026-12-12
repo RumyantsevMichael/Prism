@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { contrastFailures, demoProject, launch, movingElements, openPage, reviewUrl, ROOT, serveProject, skip, stateFileNames, useAppDirectory, waitForView, writeClaim } from "./fixtures/kit-browser.mjs";
+import { contrastFailures, demoProject, launch, movingElements, openPage, reviewUrl, ROOT, serveProject, settle, skip, stateFileNames, useAppDirectory, waitForView, writeClaim } from "./fixtures/kit-browser.mjs";
 import { removeLast } from "./fixtures/teardown.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 
@@ -84,31 +84,38 @@ const computedColors = (page) => page.evaluate(() => {
 test("clauses 7, 8: a further theme given the dark theme's values renders every page exactly as the dark theme does, shadow controls included", { skip, timeout: 300000 }, async (context) => {
   const { base, browser } = await served(context);
   const differences = [];
-  for (const ref of PAGES) {
-    const page = await openPage(browser, reviewUrl(base, ref), { colorScheme: "dark" });
-    await waitForView(page);
-    await page.evaluate(() => {
-      document.documentElement.dataset.themeChoice = "dark";
-      document.documentElement.dataset.theme = "dark";
-    });
-    await repainted(page);
-    const dark = await computedColors(page);
-    // A theme rule of another name that copies every value of the dark rule; the page must not tell the two apart.
-    await page.evaluate(() => {
-      const values = [];
-      for (const sheet of document.styleSheets) {
-        let rules;
-        try { rules = sheet.cssRules; } catch { continue; }
-        for (const rule of rules) if (rule.selectorText === '[data-theme="dark"]') for (const name of rule.style) values.push(`${name}: ${rule.style.getPropertyValue(name)}`);
+  const page = await openPage(browser, reviewUrl(base, PAGES[0]), { colorScheme: "dark" });
+  try {
+    for (const [index, ref] of PAGES.entries()) {
+      if (index > 0) {
+        await page.goto(reviewUrl(base, ref));
+        await settle(page);
       }
-      const copy = new CSSStyleSheet();
-      copy.replaceSync(`[data-theme="probe"] { color-scheme: dark; ${values.join("; ")} }`);
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, copy];
-      document.documentElement.dataset.theme = "probe";
-    });
-    await repainted(page);
-    const probe = await computedColors(page);
-    for (const [element, value] of Object.entries(dark)) if (probe[element] !== undefined && probe[element] !== value) differences.push(`${ref}: ${element} computes ${probe[element]} in the probe theme but ${value} in dark`);
+      await waitForView(page);
+      await page.evaluate(() => {
+        document.documentElement.dataset.themeChoice = "dark";
+        document.documentElement.dataset.theme = "dark";
+      });
+      await repainted(page);
+      const dark = await computedColors(page);
+      // A theme rule of another name that copies every value of the dark rule; the page must not tell the two apart.
+      await page.evaluate(() => {
+        const values = [];
+        for (const sheet of document.styleSheets) {
+          let rules;
+          try { rules = sheet.cssRules; } catch { continue; }
+          for (const rule of rules) if (rule.selectorText === '[data-theme="dark"]') for (const name of rule.style) values.push(`${name}: ${rule.style.getPropertyValue(name)}`);
+        }
+        const copy = new CSSStyleSheet();
+        copy.replaceSync(`[data-theme="probe"] { color-scheme: dark; ${values.join("; ")} }`);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, copy];
+        document.documentElement.dataset.theme = "probe";
+      });
+      await repainted(page);
+      const probe = await computedColors(page);
+      for (const [element, value] of Object.entries(dark)) if (probe[element] !== undefined && probe[element] !== value) differences.push(`${ref}: ${element} computes ${probe[element]} in the probe theme but ${value} in dark`);
+    }
+  } finally {
     await page.context().close();
   }
   assert.deepEqual(differences.slice(0, 40), []);
@@ -193,14 +200,21 @@ test("clauses 9, 21, 24: comfortable density makes every kit control of the page
 test("clause 69: no page or overlay of the review app names Prism's own files", { skip, timeout: 300000 }, async (context) => {
   const { base, browser } = await served(context);
   const failures = [];
-  for (const ref of PAGES) {
-    const page = await openPage(browser, reviewUrl(base, ref));
-    await waitForView(page);
-    for (const failure of await stateFileNames(page)) failures.push(`${ref}: ${failure}`);
-    await page.locator("header").getByRole("button", { name: /working/ }).click();
-    await repainted(page);
-    for (const failure of await stateFileNames(page)) failures.push(`${ref} with the agents menu open: ${failure}`);
-    await page.keyboard.press("Escape");
+  const page = await openPage(browser, reviewUrl(base, PAGES[0]));
+  try {
+    for (const [index, ref] of PAGES.entries()) {
+      if (index > 0) {
+        await page.goto(reviewUrl(base, ref));
+        await settle(page);
+      }
+      await waitForView(page);
+      for (const failure of await stateFileNames(page)) failures.push(`${ref}: ${failure}`);
+      await page.locator("header").getByRole("button", { name: /working/ }).click();
+      await repainted(page);
+      for (const failure of await stateFileNames(page)) failures.push(`${ref} with the agents menu open: ${failure}`);
+      await page.keyboard.press("Escape");
+    }
+  } finally {
     await page.context().close();
   }
   assert.deepEqual([...new Set(failures)], []);
