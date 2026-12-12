@@ -108,8 +108,10 @@ async function noteFolders(base: string) {
 }
 
 /** The thread of one note folder as its change files give it: { note, author, text, open, replies, deliveries }, or null for a folder without a note's first file. */
-async function threadOf(folder: string) {
-  const changes = (await cachedFolder(folder, () => noteFolderChanges(folder)))?.map((file: any) => file.change) ?? [];
+// fresh reads the folder again whatever its stamp, for a read under the store's lock that must see every change written before it.
+async function threadOf(folder: string, fresh = false) {
+  const files = fresh ? await noteFolderChanges(folder).catch(() => null) : await cachedFolder(folder, () => noteFolderChanges(folder));
+  const changes = files?.map((file: any) => file.change) ?? [];
   const first = changes.find((change: any) => change?.kind === "note");
   if (!first) return null;
   let text = first.text, mentions = first.mentions, state = "open";
@@ -562,15 +564,40 @@ export async function heldDeliveries(projectRoot: string, location: string, note
   return found;
 }
 
-/** Records each held delivery that its gate's answer carried as delivered with that answer, in its note's folder at a location. */
-export async function deliverWithAnswer(projectRoot: string, location: string, items: { note: string; reply: string | null; session: string }[]) {
-  if (!items.length) return;
+/**
+ * Records each held delivery that its gate's answer carried as delivered with that answer, in its note's folder at a location, and returns the ones this call gives.
+ * It holds each session's record lock, as holdDeliveries does, and reads each delivery again under the store's lock, leaving out one that is no longer pending,
+ * so of two reads of one session that run at once, such as its prompt hook's and a gate wait's, only one gives a held reply as new.
+ * A store whose format is newer than this process understands takes no delivery file, and then every item is returned, as nothing else records it.
+ */
+export async function deliverWithAnswer(projectRoot: string, location: string, items: { note: string; reply: string | null; session: string }[], { directory = deliveryDirectory() }: { directory?: string } = {}) {
+  if (!items.length) return [];
   const store = await recordStoreOf(projectRoot);
-  await withArtifactStoreLock({ store }, async () => {
-    const byNote = new Map<string, any[]>();
-    for (const item of items) byNote.set(item.note, [...(byNote.get(item.note) ?? []), { kind: "delivery", reply: item.reply, to: { kind: "session", id: item.session }, state: "delivered", reason: WITH_ANSWER }]);
-    for (const [note, values] of byNote) await addDeliveryChanges(store, path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note), values).catch(() => []);
-  }).catch((error) => { if (!(error instanceof StoreFormatError)) throw error; });
+  const folderOf = (note: string) => path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note);
+  const record = () => withArtifactStoreLock({ store }, async () => {
+    const given: typeof items = [];
+    const byNote = new Map<string, typeof items>();
+    for (const item of items) byNote.set(item.note, [...(byNote.get(item.note) ?? []), item]);
+    for (const [note, own] of byNote) {
+      const thread = await threadOf(folderOf(note), true);
+      const pending = own.filter((item) => thread?.deliveries.get(deliveryKey(item.reply, { kind: "session", id: item.session }))?.state === "pending");
+      const values = pending.map((item) => ({ kind: "delivery", reply: item.reply, to: { kind: "session", id: item.session }, state: "delivered", reason: WITH_ANSWER }));
+      // One whose record cannot be written is still given, so a full note folder never keeps a reply from its session; a later read may give it again.
+      if (values.length) await addDeliveryChanges(store, folderOf(note), values).catch(() => []);
+      given.push(...pending);
+    }
+    return given;
+  });
+  // Each session's record lock is taken in one order, so two calls for the same sessions never wait on each other.
+  await prepareDirectory(directory);
+  const files = [...new Set(items.map((item) => recordFile(directory, item.session, projectRoot)))].sort();
+  const locked = files.reduceRight<() => Promise<typeof items>>((inner, file) => () => withArtifactLock(file, () => withFileLock(file, inner)), record);
+  try {
+    return await locked();
+  } catch (error) {
+    if (error instanceof StoreFormatError) return items;
+    throw error;
+  }
 }
 
 // ---- The session that reads a gate's answer ----

@@ -783,6 +783,7 @@ function notesWritten(entries: { note: any }[], { since, until, target, reader =
 export const HELD_SETTLE = Symbol("prism.heldSettle");
 
 // The notes of a gate's answer that one read carries, with each held reply that the answer delivers to its reader recorded delivered with it, in the notes of the artifact at location.
+// A held reply that another read of the session gave meanwhile is marked given, so the session gets it as new only once.
 // With settle false, each such reply instead names its delivery under HELD_SETTLE, for a caller that records only the ones it shows, with settleHeldNotes.
 async function answerNotesRead(seen: any, location: string, written: ReturnType<typeof notesWritten>, settle = true) {
   if (!written.settle.length || typeof seen?.root !== "string") return written.notes;
@@ -791,22 +792,33 @@ async function answerNotesRead(seen: any, location: string, written: ReturnType<
     return written.notes;
   }
   const { deliverWithAnswer } = await import("./note-deliveries.mjs");
-  await deliverWithAnswer(seen.root, location, written.settle.map(({ item: _item, ...delivery }) => delivery)).catch(() => {});
+  const deliveries = written.settle.map(({ item: _item, ...delivery }) => delivery);
+  const given = await deliverWithAnswer(seen.root, location, deliveries).catch(() => deliveries);
+  written.settle.forEach(({ item }, index) => { if (!given.includes(deliveries[index])) item.given = true; });
   return written.notes;
 }
 
-/** Records delivered with their answer the held replies among notes that a read with settle false returned and its caller showed. */
-export async function settleHeldNotes(notes: any[]) {
+/**
+ * Records delivered with their answer the held replies among notes that a read with settle false returned and its caller is about to show,
+ * and returns the notes among them that another read of the session gave meanwhile, which the caller leaves out so the session gets each only once.
+ */
+export async function settleHeldNotes(notes: any[], options: { directory?: string } = {}) {
   const { deliverWithAnswer } = await import("./note-deliveries.mjs");
-  const byPlace = new Map<string, { root: string; location: string; deliveries: any[] }>();
+  const byPlace = new Map<string, { root: string; location: string; deliveries: any[]; notes: any[] }>();
   for (const note of notes) {
     const named = note?.[HELD_SETTLE];
     if (!named) continue;
     const key = `${named.root}\0${named.location}`;
-    if (!byPlace.has(key)) byPlace.set(key, { root: named.root, location: named.location, deliveries: [] });
+    if (!byPlace.has(key)) byPlace.set(key, { root: named.root, location: named.location, deliveries: [], notes: [] });
     byPlace.get(key)!.deliveries.push(named.delivery);
+    byPlace.get(key)!.notes.push(note);
   }
-  for (const { root, location, deliveries } of byPlace.values()) await deliverWithAnswer(root, location, deliveries).catch(() => {});
+  const taken = new Set<any>();
+  for (const { root, location, deliveries, notes: own } of byPlace.values()) {
+    const given = await deliverWithAnswer(root, location, deliveries, options).catch(() => deliveries);
+    deliveries.forEach((delivery, index) => { if (!given.includes(delivery)) taken.add(own[index]); });
+  }
+  return taken;
 }
 
 const currentAnswerReader = async () => (await import("./note-deliveries.mjs")).answerReader();
