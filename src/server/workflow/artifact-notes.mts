@@ -737,7 +737,7 @@ async function namedDeliveries(seen: any, note: any) {
 const returnedNote = async (entry: { note: any; model: any }, whole = false, seen: any = null) => ({ ...entry.note, ...(await namedDeliveries(seen, entry.note)), block: await returnedBlock(entry.model, whole) });
 
 /**
- * What people wrote in an artifact's notes while a gate waited, as the gate's answer carries it: { notes, settle }, with notes oldest first as { note, reply, text, author, at, held }.
+ * What people wrote in an artifact's notes while a gate waited, as the gate's answer carries it: { notes, settle }, with notes oldest first as { note, reply, text, author, at, held, given }, given true for a held reply that already reached that session with the answer.
  * A read by a session, reader its holder id, carries each reply held for the answer of the gate that target names to that session, whatever its time, with held true,
  * and settle lists those still pending, which the answer delivers; a reply held for another session is that session's and is left out, and reaches it as a plain delivery.
  * The rest are the notes and replies by people written after since and no later than until, either bound null for none, with held false.
