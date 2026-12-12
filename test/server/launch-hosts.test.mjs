@@ -42,7 +42,7 @@ test("the host environment drops the host session variables and names the launch
 });
 
 test("a launched session reads this machine's review app as reachable, whatever reachability its starter read", () => {
-  for (const starter of [{ CLAUDE_CODE_REMOTE: "true" }, { PRISM_REVIEW_APP_REACHABLE: "no" }, { CLAUDE_CODE_REMOTE_SESSION_ID: "cse_01Starter" }]) {
+  for (const starter of [{ CLAUDE_CODE_REMOTE: "true" }, { PRISM_REVIEW_APP_REACHABLE: "no" }, { CLAUDE_CODE_REMOTE_SESSION_ID: "cse_01Starter" }, { ANTIGRAVITY_REMOTE: "true" }, { JULES_SESSION_ID: "jules-1" }, { DEVBOX: "1" }, { DEBOX: "1" }]) {
     const env = hostEnvironment({ PATH: "/bin", ...starter }, "launch-0123456789abcdef");
     assert.deepEqual(reviewAppReach(env), { reachable: "reachable", source: "launched" }, JSON.stringify(starter));
   }

@@ -37,9 +37,10 @@ export async function writeComputer(projectRoot: string, env: NodeJS.ProcessEnv 
   const found = (host: string) => hosts.some((item: any) => item.host === host && item.available);
   const claude = found("claude-code");
   const codex = found("codex");
-  if (!claude && !codex) return null;
+  const antigravity = found("antigravity");
+  if (!claude && !codex && !antigravity) return null;
   const [machine, account] = await Promise.all([thisMachine(env), thisClaudeAccount(env)]);
-  const record: ComputerRecord = { schemaVersion: SCHEMA_VERSION, machine: { id: machine.id, host: machine.host }, account, can: { wake: claude && account !== null, newSession: claude || codex }, seenAt: new Date().toISOString() };
+  const record: ComputerRecord = { schemaVersion: SCHEMA_VERSION, machine: { id: machine.id, host: machine.host }, account, can: { wake: claude && account !== null, newSession: claude || codex || antigravity }, seenAt: new Date().toISOString() };
   await writeRecord(projectRoot, { kind: "computer", id: machine.id }, `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }

@@ -10,7 +10,7 @@ export const UNKNOWN_COMPUTER = "Prism does not know which computer this session
 export const TEAMMATE_NOTE = "Only recorded: the person whose session asked continues the work.";
 /** Why Continue is unavailable for a teammate's gate: the person whose session asked continues its work. */
 export const TEAMMATE_CONTINUE = "The person whose session asked continues the work.";
-const RESUMABLE_HARNESSES = new Set(["Claude Code", "Codex"]);
+const RESUMABLE_HARNESSES = new Set(["Claude Code", "Codex", "Antigravity"]);
 export const offline = (host: string) => `${host} is offline.`;
 
 /** The asker as the targets read it, from its shared record and this computer's kept session. */

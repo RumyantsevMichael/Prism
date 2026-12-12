@@ -358,10 +358,14 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
   }
   if (parsed.kind === "initiative") {
     context.launchRunning = await running;
-    // An ACP host that needs a sign-in or cannot run Prism's workflow makes the launch unavailable with its report's reason.
+    // An ACP or plugin-backed host that needs a sign-in, missing plugin, or cannot run Prism's workflow makes the launch unavailable with its report's reason.
     const host = launchHostOf(context);
     if (isAcpHost(host) && context.hosts.find((item: any) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
       context.launchReport = await context.readOptions({ host, purpose: "coordinator" });
+    } else if (host === "antigravity" && context.hosts.find((item: any) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
+      const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+      const plugin = await antigravityPluginStatus(env);
+      if (plugin.state !== "ready") context.launchReport = { state: "failed", reason: plugin.reason };
     }
   }
   if (parsed.kind === "slice" && !(record?.slices && Object.hasOwn(record.slices, parsed.slice))) throw unknownTarget(parsed.reference);
@@ -476,13 +480,14 @@ function autonomySetBy(context: any) {
 
 // ---- Host and models ----
 
-// Each host in order, Claude Code, Codex, and then the ACP agents that this computer offers, read again for each request, with the
-// reason this computer lacks it, or null where it is found; Prism's own runs list every ACP agent as unavailable.
+// Each host in order, Claude Code, Codex, Antigravity, and then the ACP agents that this computer offers, read again for each request, with the
+// reason this computer lacks it, or null where it is found; Prism's own runs list every ACP agent and Antigravity as unavailable.
 const OWN_RUNS_ON_ACP = "Prism's own runs do not run on ACP agents.";
+const OWN_RUNS_ON_ANTIGRAVITY = "Antigravity does not support read-only format migration runs yet.";
 function hostOptions(context: any, consequence: (label: string) => string, { ownRuns = false } = {}) {
   const hosts = context.hosts ?? HOSTS.map(({ host, label }) => ({ host, label, available: false, reason: null }));
   return hosts.map(({ host, label, available, reason }: any) => {
-    const why = ownRuns && isAcpHost(host) ? OWN_RUNS_ON_ACP : available ? null : reason ?? `${label} was not found.`;
+    const why = ownRuns && isAcpHost(host) ? OWN_RUNS_ON_ACP : ownRuns && host === "antigravity" ? OWN_RUNS_ON_ANTIGRAVITY : available ? null : reason ?? `${label} was not found.`;
     return { value: host, label, consequence: consequence(label), reason: why };
   });
 }
@@ -1321,7 +1326,7 @@ const LAUNCH_RUN = {
     const host = launchHostOf(context);
     const availability = context.hosts.find((item: any) => item.host === host);
     if (!availability?.available) return availability?.reason ?? `${hostLabel(context, host)} was not found.`;
-    if (isAcpHost(host) && ["failed", "sign-in"].includes(context.launchReport?.state)) return context.launchReport.reason;
+    if ((isAcpHost(host) || host === "antigravity") && ["failed", "sign-in"].includes(context.launchReport?.state)) return context.launchReport.reason;
     return context.launchRunning ? launchRunningMessage(context.initiative) : null;
   },
   after: () => null,
@@ -1479,13 +1484,13 @@ function newSessionReason(c: any) {
   return c.launch.reason;
 }
 
-// A resume continues the asker itself, so it applies only to a Claude Code or Codex session of this machine that Prism kept an id for and that is not running.
+// A resume continues the asker itself, so it applies only to a Claude Code, Codex, or Antigravity session of this machine that Prism kept an id for and that is not running.
 function resumeReason(context: any, c: any) {
   const asker = context.asker;
   if (asker.cloud) return "This is a cloud session; wake it instead.";
   if (!asker.kept) return asker.known ? `The session ran on ${asker.machine ?? "another machine"}; resume it there.` : "Prism kept no session id for it.";
   const host = asker.kept.host;
-  if (host !== "claude-code" && host !== "codex") return `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.`;
+  if (host !== "claude-code" && host !== "codex" && host !== "antigravity") return `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.`;
   if (!asker.kept.sessionId) return "Prism kept no session id for it.";
   if (asker.launched) return LAUNCHED_ASKER;
   if (asker.state === "unknown") return `Prism cannot tell whether the session is open: ${asker.reason}`;

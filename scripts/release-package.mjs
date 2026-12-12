@@ -8,7 +8,7 @@ import { PLATFORMS, publishedManifest } from "./native-build/published-manifest.
 // A release installs a package, not this repository: only what runs, with a runtime manifest naming that release's assets.
 // The package is committed on its own history line and tagged `prism--v<version>`, and both catalog entries pin that tag and commit.
 export const PACKAGE_ENTRIES = [
-  ".claude-plugin", ".codex-plugin", ".agents", ".claude-mcp.json", ".codex-mcp.json",
+  ".claude-plugin", ".codex-plugin", ".antigravity-plugin", ".agents", ".claude-mcp.json", ".codex-mcp.json", "mcp_config.json", "hooks.json",
   "skills", "hooks", "dist", "vendor", "assets",
   "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"
 ];

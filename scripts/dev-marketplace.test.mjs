@@ -13,6 +13,9 @@ const read = async file => JSON.parse(await readFile(file, "utf8"));
 test("the development marketplace serves the checkout under the published plugin entries", async () => {
   const directory = await writeDevMarketplace(path.join(await mkdtemp(path.join(os.tmpdir(), "prism-dev-")), "marketplace"), checkout);
   assert.deepEqual(await read(path.join(directory, "prism/.claude-plugin/plugin.json")), await read(path.join(checkout, ".claude-plugin/plugin.json")));
+  assert.deepEqual(await read(path.join(directory, "prism/.antigravity-plugin/plugin.json")), await read(path.join(checkout, ".antigravity-plugin/plugin.json")));
+  assert.deepEqual(await read(path.join(directory, "prism/mcp_config.json")), await read(path.join(checkout, "mcp_config.json")));
+  assert.deepEqual(await read(path.join(directory, "prism/hooks.json")), await read(path.join(checkout, "hooks.json")));
   assert.ok(existsSync(path.join(directory, "prism/hooks/hooks.json")));
   assert.ok(!existsSync(path.join(directory, "prism/.git")));
   for (const [catalog, source] of [

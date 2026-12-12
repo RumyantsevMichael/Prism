@@ -12,7 +12,7 @@ import {
 import { agentModelDirectory, writeAgentModel } from "../server/session/agent-models.mjs";
 import { codexSessionDirectory, writeCodexSession } from "../server/session/agent-harnesses.mjs";
 import { holderOf } from "../server/workflow/slice-claims.mjs";
-import { apartLines, runHookCommand } from "../server/hook-relay.mjs";
+import { apartLines, normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 import { releaseNotice } from "../server/machine-environment.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
@@ -39,7 +39,7 @@ export async function recordSessionFacts({
 }: any = {}) {
   const inputText = await readHookInput(input);
   const parsedInput = JSON.parse(inputText);
-  const hookInput = { ...parsedInput };
+  const hookInput = normalizeHookInput({ ...parsedInput });
   if (typeof hookInput.cwd === "string" && path.isAbsolute(hookInput.cwd)) {
     try {
       hookInput.cwd = await realpath(hookInput.cwd);
@@ -58,6 +58,7 @@ export async function recordSessionFacts({
     && !environment.CODEX_VERSION
     && !Object.hasOwn(hookInput, "turn_id")
     && !Object.hasOwn(hookInput, "subagent")
+    && !hookInput.antigravity
   ) {
     capture = await createClaudeCodeHostAdapter().capture({ hookInput, environment });
     // A new Claude Code session has no transcript until its first model call, and the PreToolUse refresh
@@ -67,8 +68,18 @@ export async function recordSessionFacts({
     }
   }
   // A capture of the session's main agent that names a model notes it for the claims that agent takes; a sub-agent's input is refused above and records no capture.
-  const model = capture.record?.host?.model;
-  if (model && !hookInput.agent_id) {
+  const model = capture.record?.host?.model ?? (hookInput.antigravity && typeof hookInput.model === "string" ? hookInput.model : null);
+  let antigravitySubagent = false;
+  if (hookInput.antigravity) {
+    const { antigravityLinkDirectory, resolvePendingAntigravitySpawn } = await import("../server/workflow/call-agent.mjs");
+    const link = await resolvePendingAntigravitySpawn({
+      childConversationId: hookInput.conversationId,
+      workspacePaths: hookInput.workspacePaths,
+      directory: antigravityLinkDirectory({ ...process.env, ...environment })
+    }).catch(() => null);
+    antigravitySubagent = link?.isSubagent === true;
+  }
+  if (model && !hookInput.agent_id && !antigravitySubagent && typeof hookInput.session_id === "string" && hookInput.session_id.trim()) {
     await writeAgentModel({ holder: holderOf(hookInput.session_id), model, directory: agentModelDirectory({ ...process.env, ...environment }) }).catch(() => {});
   }
   // A Codex hook input that the Codex adapter captured notes its session, so a call whose metadata names that session records the harness codex.
@@ -109,7 +120,7 @@ export async function hookText(input: NodeJS.ReadableStream) {
   let hookOutput = null;
   try {
     const text = await readHookInput(input);
-    try { event = JSON.parse(text)?.hook_event_name; } catch {}
+    try { event = normalizeHookInput(JSON.parse(text))?.hook_event_name; } catch {}
     hookOutput = (await recordSessionFacts({ input: Readable.from([text]) })).hookOutput;
   } catch {
   }
@@ -125,5 +136,5 @@ async function main(input: NodeJS.ReadableStream) {
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("record-session-facts", main);
+  await runHookCommand("record-session-facts", main, hookText);
 }

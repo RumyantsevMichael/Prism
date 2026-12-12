@@ -605,19 +605,21 @@ The session server offers no `settings:workspace` target, since a repository's s
 
 ## ACP agents
 
-Besides Claude Code and Codex, Prism lists as a host each Agent Client Protocol (ACP) agent that you declare on this computer, and each one installed in the review app folder's `agents/` folder, whose `current.json` names the version in use.
+Besides Claude Code, Codex, and Antigravity, Prism lists as a host each Agent Client Protocol (ACP) agent that you declare on this computer, and each one installed in the review app folder's `agents/` folder, whose `current.json` names the version in use.
 Every host list reads the declarations and installs again on each request, so an agent you declare, install, or remove appears or disappears without restarting the review app.
-The **Host** setting lists Claude Code, then Codex, then the installed agents in the order they were installed, then the declared ones in file order, each as `acp-<id>` with its label.
-Prism's own runs do not run on ACP agents, so **Prism's own runs** lists each of them as unavailable.
-**Launch** starts a [launched session](#launched-sessions) on an ACP agent as on Claude Code or Codex, and [What runs](#what-runs) says how it runs there.
+The **Host** setting lists Claude Code, Codex, Antigravity, then the installed agents in the order they were installed, then the declared ones in file order, each as `acp-<id>` with its label.
+Prism's own runs do not run on Antigravity or ACP agents yet, so **Prism's own runs** lists each of them as unavailable.
+**Launch** starts a [launched session](#launched-sessions) on Antigravity or an ACP agent as on Claude Code or Codex, and [What runs](#what-runs) says how it runs there.
 
 To show an ACP agent's models and efforts, the review app starts the agent's own command in the checkout, opens one session with Prism's tools, reads the options the agent reports, and closes the session without sending it any prompt.
+Antigravity is probed through `agy acp` without injecting another MCP server when its installed `prism` plugin is ready.
 The **Coordinator** picker lists the agent's models in the agent's order and the efforts of the chosen model lowest first, each after **Host default**, and leaves out every other option the agent reports, such as its mode.
-The pickers of the other agents offer only **Host default** and say `<label> chooses the models of its own child agents.`, because the protocol gives Prism no way to choose them.
+The pickers of ACP agents offer only **Host default** and say `<label> chooses the models of its own child agents.`, because the protocol gives Prism no way to choose them.
+For Antigravity child agents, the pickers offer the three subagent model tiers `Flash Lite`, `Flash`, and `Pro` after **Host default**, while **Effort** stays at **Host default** because Antigravity selects subagent effort itself.
 An agent that speaks another protocol version shows `<label> speaks ACP version <n>, and Prism speaks version 1.`
 An agent whose session does not start Prism's tools shows `<label> did not start Prism's tools, so it cannot run Prism's workflow: it ignores the tool servers that Prism names when it opens a session, or starts them later than Prism waits.`
 An agent that needs you to sign in shows `<label> needs you to sign in before it can run:` and the names of the sign-in methods it names, each with its description only when the description says more than the name, followed by `Prism checks that it starts Prism's tools once you have signed in.`, since an agent opens no session before then; Prism never signs in for you, so sign in with the agent's own command in a terminal, and the pickers read the agent again the next time they open.
-While the initiative's ACP host shows one of these reasons, **Launch** is unavailable with that reason and asks you nothing.
+While the initiative's Antigravity or ACP host shows one of these reasons, **Launch** is unavailable with that reason and asks you nothing.
 In the **Launch** and **Settings** dialogs the reason shows once, under the host in the **Host** choice, and **Launch** stays unavailable while the chosen host cannot run; the dialog's banners show only reasons that the **Host** choice does not, such as a model the host does not offer.
 
 Declare agents in `acp-agents.json`, which Prism only reads and never writes:
@@ -652,7 +654,7 @@ Each entry takes these fields:
 Prism takes an agent's command, arguments, and environment only from this file or an install record, and the review page cannot name any of them.
 An entry that breaks a rule or takes the `id` of an installed agent is no host.
 An entry that repeats an earlier entry's `id` is left out, and the earlier entry counts for that `id`.
-The ids `claude-acp` and `codex-acp` are no hosts either, because Prism runs Claude Code and Codex through its own integrations.
+The ids `claude-acp`, `codex-acp`, and `antigravity-acp` are no hosts either, because Prism runs Claude Code, Codex, and Antigravity through its own integrations.
 A missing file declares no agent, and a file that cannot be read or parsed declares none.
 An agent whose command is not found shows its reason, such as `Gemini CLI was not found: no gemini executable on PATH.`
 
@@ -665,7 +667,7 @@ That URL must use `https`, or `http` to `127.0.0.1` or `localhost`, and any othe
 Prism keeps a read of the index for 10 minutes, so an agent that the registry adds or updates can take that long to show.
 
 Prism lists only the registry agents that this computer can run: those with a build for this operating system and processor, such as `linux-x86_64`, `linux-x86_64-musl` on a musl Linux, `darwin-aarch64`, or `windows-x86_64`, and those with an `npx` or `uvx` package, which every computer takes.
-The registry's `claude-acp` and `codex-acp` are never listed, because Prism runs Claude Code and Codex through its own integrations.
+The registry's `claude-acp`, `codex-acp`, and `antigravity-acp` are never listed, because Prism runs Claude Code, Codex, and Antigravity through its own integrations.
 Each agent shows its name, version, authors, license, source (its repository, else its website, else its download), and description, and whether it is installed, with an update when the registry lists another version of the installed one.
 
 Prism installs only what it can check and lock, so an agent cannot be installed, and says why, when:
@@ -724,11 +726,11 @@ One install, update, or removal runs at a time on a computer, and another one me
 
 ## Launched sessions
 
-A launched session is a headless Claude Code, Codex, or [ACP agent](#acp-agents) session that runs Prism's orchestrate skill for one initiative on this computer, started from the review page.
+A launched session is a headless Claude Code, Codex, Antigravity, or [ACP agent](#acp-agents) session that runs Prism's orchestrate skill for one initiative on this computer, started from the review page.
 It works on the initiative as an agent you started in a terminal would, and you watch, stop, and resume it from the page.
 At the start of each launch and each resume, Prism tells the run that no person reads its messages.
 The run then asks you only through a gate that the review page shows, or it decides by itself where its autonomy lets it.
-Claude Code gets this note as an appended system prompt, Codex as the instructions of its thread, and an ACP agent as the last text block of its prompt.
+Claude Code gets this note as an appended system prompt, Codex as the instructions of its thread, and Antigravity and ACP agents as the last text block of their prompt.
 Prism also launches a session of its own for each [format migration run](workflow.md#format-migrations), without asking and without the dialog, which runs Prism's `migrate-artifact` skill for that run alone, gets no such note, and asks you only on the pages of the files it proposes.
 
 ### Launch an initiative
@@ -889,7 +891,7 @@ A session that ended without a result offers **Answer**, which opens its card on
 A claim offers no action.
 
 The details of a session on an ACP agent start with the usage the agent reported for its last run: **Tokens** with the total and the cached tokens, such as `182,400 (12,000 cached)`, **Context** as the used and whole context, such as `61,200 of 200,000`, and **Cost** with its currency, such as `0.42 USD`, each `Not reported by <agent>` when the agent gave none.
-The details hold the session's reason, the command that continues it in a terminal while no run runs and the host reported its session id, `claude --resume <session id>`, `codex resume --sandbox workspace-write <thread id>`, or `codex resume --sandbox read-only <thread id>` for a format migration run, so the session keeps its launch's sandbox in your terminal, or an ACP agent's declared `resumeCommand` with `{session}` replaced, with the folder to run it in and **Copy**, which copies the command, and the session's own actions, such as **Resume**.
+The details hold the session's reason, the command that continues it in a terminal while no run runs and the host reported its session id, `claude --resume <session id>`, `codex resume --sandbox workspace-write <thread id>`, or `codex resume --sandbox read-only <thread id>` for a format migration run, so the session keeps its launch's sandbox in your terminal, `agy --conversation <conversation id>` for Antigravity, or an ACP agent's declared `resumeCommand` with `{session}` replaced, with the folder to run it in and **Copy**, which copies the command, and the session's own actions, such as **Resume**.
 The page reads the list again every 5 seconds and after each action you apply there, and moves a claim to **Claims that expired** once its lease passes.
 In a tab that cannot make changes the page says so, **Stop**, **Archive**, **Unarchive**, and **Archive all ended** stay unavailable with the tip `This tab can only read.`, and the details offer no action, while **Answer** still opens the question.
 With no agent and no launched session it says `No agent works on this workspace, and nothing was launched on this computer.`.
@@ -913,13 +915,13 @@ The question is `The launched <host> run of <initiative> ended without a result.
 Its context shows the run's last message, or says `The run left no message.`.
 Prism replaces the host session id in the last message with `<host session id>` and keeps at most 6000 characters of it.
 When the same session ends without a result again, the new question replaces the earlier unanswered one.
-A launched Claude Code run gets one reminder before its turn ends without a result.
+A launched Claude Code or Antigravity run gets one reminder before its turn ends without a result.
 The reminder tells the run that no person reads its reply, and that it must ask through a gate, record a pause, or continue the work.
 The run gets no reminder while a background task of the run runs, or directly after an earlier reminder, so the second stop always ends the turn.
 Codex and ACP agent runs get no reminder.
 This question never makes the session wait for you.
 
-On this computer, Attention lists the question under **Needs you** as one card, on every host: Claude Code, Codex, and any ACP agent by its label.
+On this computer, Attention lists the question under **Needs you** as one card, on every host: Claude Code, Codex, Antigravity, and any ACP agent by its label.
 The list row shows the question as its title, and `Run ended without a result · <initiative> · <host>` under it, such as `Run ended without a result · Export reports · Gemini CLI`.
 The card shows the chip `Run ended without a result` and the same place line `<initiative> · <host>` that a [permission request](#permission-requests) card shows.
 The card lists **Initiative**, **Host**, **Launched**, and **Ended**, and shows the run's last message under **Last message**, or `The run left no message.`.
@@ -930,10 +932,10 @@ On another computer the question shows as any other assistance question, with **
 When Prism cannot record the question, the session still shows as ended without a result, with the reason `Prism could not record a question for this run: <message>`.
 
 When you answer this question on this computer, Prism resumes the session as for any question that the session asked.
-A resumed Claude Code or Codex session receives your answer as its next prompt, and a resumed ACP session gets its launch prompt again, whose orchestrate step reads your answer first.
+A resumed Claude Code or Codex session receives your answer as its next prompt, and a resumed Antigravity or ACP session gets its launch prompt again, whose orchestrate step reads your answer first.
 An answer from another computer starts nothing here, and the session stays ended without a result until you resume it.
 When you archive the session, Prism closes its unanswered question and starts no run, and unarchiving the session does not open the question again.
-When the session runs again, whether you resume it here or continue a Claude Code or Codex session in a terminal, Prism closes its unanswered question with the reason `The launched session runs again.`.
+When the session runs again, whether you resume it here or continue a Claude Code, Codex, or Antigravity session in a terminal, Prism closes its unanswered question with the reason `The launched session runs again.`.
 An answered question stays open for the run to act on.
 An ACP session that you continue in a terminal runs no Prism hook, so its question stays until you answer it or archive the session.
 
@@ -1579,25 +1581,26 @@ When the shared app cannot start or `PRISM_REVIEW_APP=off` is set, `prism review
 
 ## The Prism plugin of each harness
 
-Your personal Prism server knows two harnesses, the coding tools that the Prism plugin installs into: Claude Code, run as `claude`, and Codex, run as `codex`, each found on the server's `PATH` as a launch finds its host.
-It sets up only each harness's default folder in your home, `~/.claude` and `~/.codex`, because the server keeps no `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of the session that started it; a session that runs Claude Code or Codex with another folder keeps its own plugin until you update that folder yourself.
+Your personal Prism server knows three harnesses, the coding tools that the Prism plugin installs into: Claude Code, run as `claude`, Codex, run as `codex`, and Antigravity, run as `agy`, each found on the server's `PATH` as a launch finds its host.
+It sets up only each harness's default folder in your home, `~/.claude`, `~/.codex`, and `~/.gemini/config`, because the server keeps no `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `ANTIGRAVITY_CONFIG_DIR` of the session that started it; a session that runs Claude Code, Codex, or Antigravity with another folder keeps its own plugin until you update that folder yourself.
 The **Harnesses** section of Settings shows these harnesses and offers their changes, as [Harnesses in Settings](#harnesses-in-settings) describes.
 
 `GET api/harnesses`, from a tab with a write session, lists each harness with its folder, the release and on or off state of its Prism plugin, and the change the server offers, as the exact commands it would run.
-It runs only `claude plugin list --json`, `codex plugin list --json --marketplace prism`, and `codex plugin marketplace list --json`, and changes nothing.
-A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release, or `other-release`.
+It runs only `claude plugin list --json`, `codex plugin list --json --marketplace prism`, `codex plugin marketplace list --json`, and `agy plugin list --json`, and changes nothing.
+A harness whose program is not found is `unavailable`, one whose list fails, prints no such JSON, or takes longer than 15 seconds is `unreadable`, with the reason, and otherwise it is `not-installed`, `aligned` when its plugin has the server's release (and is enabled in Antigravity), or `other-release`.
 A server whose release is not of the form `<major>.<minor>.<patch>`, such as a development build, offers no change, because no published plugin has that release.
 
-`POST api/harnesses/align` with `{ "harnesses": ["claude-code", "codex"], "release": "<server release>" }` installs or aligns the plugin of the server's own release in the named harnesses, also moving a newer plugin down to the server's release.
+`POST api/harnesses/align` with `{ "harnesses": ["claude-code", "codex", "antigravity"], "release": "<server release>" }` installs or aligns the plugin of the server's own release in the named harnesses, also moving a newer plugin down to the server's release.
 It refuses a release other than the server's with `release_changed`, an unknown harness with `unknown_harness`, a harness that needs no change with `harness_unchanged`, and a second change while one runs with `harness_change_running`.
 Then it asks you in a dialog outside the browser, as an agent install does, that names the release, each harness with its folder, and every command it will run, with **Cancel** as its default and **Set up** to go ahead.
 A cancelled or unanswered dialog, or a computer that cannot show one, changes nothing.
-After you confirm, Prism writes a catalog of the release in its own state folder, in `harness-catalog/claude-code` and `harness-catalog/codex`, pinned to the tag `prism--v<release>`, and points each harness's `prism` marketplace at it:
+After you confirm, Prism writes a catalog of the release in its own state folder, in `harness-catalog/claude-code`, `harness-catalog/codex`, and `harness-catalog/antigravity/prism` (copied offline from the server's own plugin directory when installing the server's release, or shallow-cloned at tag `prism--v<release>` when moving between releases), and points each harness at it:
 
 | Harness | Commands, in order |
 |---|---|
 | Claude Code | `claude plugin marketplace add <catalog> --json`, `claude plugin marketplace update prism --json`, then `claude plugin update prism@prism --scope user --json`, or `claude plugin install prism@prism --scope user --json` when the plugin is not installed |
 | Codex | `codex plugin marketplace remove prism` only when a `prism` marketplace of another source is added, then `codex plugin marketplace add <catalog> --json` and `codex plugin add prism@prism --json` |
+| Antigravity | `agy plugin install <catalog>/prism`, then `agy plugin enable prism` when an existing plugin is disabled |
 
 Each command runs without a shell, with no input, for at most 5 minutes, and only after the one before it succeeded, in the server's environment without host session variables or any variable whose name says it holds a credential.
 Prism never removes Claude Code's `prism` marketplace, because that removal uninstalls the plugin and deletes its data folder, and it writes nothing in a harness's own folder, uninstalls nothing, and trusts no Codex hook.

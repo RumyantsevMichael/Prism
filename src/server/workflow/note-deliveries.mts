@@ -528,7 +528,7 @@ async function reach(projectRoot: string, session: string, subject: any, goal: R
       return { state: "pending", reason: `Prism resumed its launched session on ${hostLabel()}; it reads the note with its next Prism call.`, launch: kept.launch! };
     } catch (error) { return refused(error); }
   }
-  if (kept.host !== "claude-code" && kept.host !== "codex") return { state: "not-reached", reason: `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.` };
+  if (kept.host !== "claude-code" && kept.host !== "codex" && kept.host !== "antigravity") return { state: "not-reached", reason: `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.` };
   if (!kept.sessionId) return { state: "not-reached", reason: "Prism kept no session id for it, so it cannot resume it." };
   const { startAskerResume } = await import("../session/launched-sessions.mjs");
   try {

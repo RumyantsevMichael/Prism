@@ -4,9 +4,9 @@
 // The project names a remote record store, so the call proves the server starts the way the host starts it and can clone that store.
 // A third check, codex-turn, runs one real Codex model turn against a scripted local Responses API, so the hooks run too.
 // Each check also proves that the session's hooks and calls reached the one personal server in the host's Prism folder rather than running apart.
-// Usage: node scripts/host-smoke.mjs [--marketplace <dir>] [claude|codex|codex-turn]...  (all by default; CLAUDE_BIN and CODEX_BIN override the executables)
+// Usage: node scripts/host-smoke.mjs [--marketplace <dir>] [claude|codex|codex-turn|antigravity]...  (defaults to claude, codex, codex-turn; CLAUDE_BIN, CODEX_BIN, AGY_BIN override the executables)
 // --marketplace installs prism@prism from that marketplace instead of this checkout, which is how a release checks its package.
-// A CLAUDE_BIN or CODEX_BIN that names a JavaScript file runs under this Node, which is how Windows starts an npm launcher without its .cmd shim.
+// A CLAUDE_BIN, CODEX_BIN, or AGY_BIN that names a JavaScript file runs under this Node, which is how Windows starts an npm launcher without its .cmd shim.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -58,7 +58,7 @@ async function fixture() {
 // Each host gets a private home, config, and Prism app folder, so nothing touches the runner's own installation.
 function hostEnvironment(name) {
   const root = path.join(work, name);
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CLAUDE_|ANTHROPIC_|CODEX_|OPENAI_|PLUGIN_|PRISM_|XDG_STATE_HOME$)/.test(key)));
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CLAUDE_|ANTHROPIC_|CODEX_|OPENAI_|ANTIGRAVITY_|JETSKI_|JULES_|PLUGIN_|PRISM_|XDG_STATE_HOME$)/.test(key)));
   return { root, appFolder: path.join(root, "app"), env: { ...environment, HOME: path.join(root, "home"), PRISM_REVIEW_APP_DIR: path.join(root, "app"), PRISM_REVIEW_BROWSER_ON_START: "off", GIT_CONFIG_NOSYSTEM: "1" } };
 }
 
@@ -131,10 +131,10 @@ function killTree(child) {
 function processReport() {
   try {
     if (process.platform === "win32") {
-      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|prism|codex|claude|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|prism|codex|claude|agy|git|cmd|conhost|powershell|pwsh|bash)' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }";
       return execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 30000 });
     }
-    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|prism|codex|claude/.test(line)).join("\n");
+    return execFileSync("ps", ["-eo", "pid,ppid,command"], { encoding: "utf8", timeout: 30000 }).split("\n").filter((line) => /node|prism|codex|claude|agy/.test(line)).join("\n");
   } catch (error) {
     return `(no process list: ${error.message})`;
   }
@@ -445,15 +445,80 @@ async function configReadDiagnosis(host, project, environment) {
   return `a direct config read gave ${await attempt()} with the server's bound and ${await attempt(30000)} with 30 s`;
 }
 
-const runners = { claude, codex, "codex-turn": codexTurn };
+async function antigravity() {
+  const bin = process.env.AGY_BIN || "agy";
+  const { root, appFolder, env } = hostEnvironment("antigravity");
+  env.ANTIGRAVITY_CONFIG_DIR = path.join(root, "config");
+  const pluginDir = existsSync(path.join(marketplace, "prism", ".antigravity-plugin", "plugin.json")) ? path.join(marketplace, "prism") : marketplace;
+  await mkdir(env.HOME, { recursive: true });
+  await mkdir(env.ANTIGRAVITY_CONFIG_DIR, { recursive: true });
+
+  const validateOut = run(bin, ["plugin", "validate", "--json", pluginDir], { env });
+  let validated;
+  try { validated = JSON.parse(validateOut); } catch { throw new Error(`antigravity: plugin validate --json output is not JSON: ${validateOut.slice(0, 500)}`); }
+  if (validated?.valid === false || (Array.isArray(validated?.errors) && validated.errors.length > 0)) {
+    throw new Error(`antigravity: plugin validation failed: ${validateOut.slice(0, 500)}`);
+  }
+
+  run(bin, ["plugin", "install", pluginDir], { env });
+
+  const listOut = run(bin, ["plugin", "list", "--json"], { env });
+  let plugins;
+  try { plugins = JSON.parse(listOut); } catch { throw new Error(`antigravity: plugin list --json output is not JSON: ${listOut.slice(0, 500)}`); }
+  const installed = Array.isArray(plugins) ? plugins.find((entry) => entry && entry.name === "prism") : null;
+  if (!installed) throw new Error(`antigravity: prism plugin missing after install: ${listOut.slice(0, 500)}`);
+  if (installed.enabled === false) throw new Error(`antigravity: prism plugin is disabled after install: ${listOut.slice(0, 500)}`);
+
+  const child = start(bin, ["acp"], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+  const pending = new Map();
+  let buffer = "";
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      if (message.id !== undefined && pending.has(message.id)) {
+        pending.get(message.id)(message);
+        pending.delete(message.id);
+      }
+    }
+  });
+  const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+  try {
+    const initPromise = new Promise((resolve) => pending.set(1, resolve));
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "prism-host-smoke", version: "1" } } })}\n`);
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error(`antigravity: agy acp initialize timed out; stderr: ${stderr}`)), TIMEOUT_MS).unref());
+    const gone = exited.then((code) => { throw new Error(`antigravity: agy acp exited with ${code} during initialize: ${stderr}`); });
+    const answer = await Promise.race([initPromise, timeout, gone]);
+    if (answer.error) throw new Error(`antigravity: agy acp initialize failed: ${answer.error.message}`);
+    if (answer.result?.protocolVersion !== 1) throw new Error(`antigravity: unexpected ACP protocolVersion ${JSON.stringify(answer.result?.protocolVersion)}`);
+  } finally {
+    try { child.stdin.end(); } catch {}
+    killTree(child);
+    await stopServer({ appFolder, pluginHome: env.ANTIGRAVITY_CONFIG_DIR }).catch(() => {});
+  }
+}
+
+const runners = { claude, codex, "codex-turn": codexTurn, antigravity };
 let failed = false;
 try {
   const setup = await fixture();
   for (const host of hosts) {
-    if (!runners[host]) throw new Error(`Unknown host ${host}; use claude, codex, or codex-turn.`);
+    if (!runners[host]) throw new Error(`Unknown host ${host}; use claude, codex, codex-turn, or antigravity.`);
     try {
       await runners[host](setup);
-      console.log(host === "codex-turn" ? "ok - codex-turn ran a code-mode model turn with Prism hooks, capacity, and run attribution" : `ok - ${host} called ${TOOL} on a remote record store`);
+      console.log(
+        host === "codex-turn"
+          ? "ok - codex-turn ran a code-mode model turn with Prism hooks, capacity, and run attribution"
+          : host === "antigravity"
+            ? "ok - antigravity validated the plugin, installed it, and initialized agy acp"
+            : `ok - ${host} called ${TOOL} on a remote record store`
+      );
     } catch (error) {
       failed = true;
       console.log(`not ok - ${host}: ${error.stderr || error.message}`);

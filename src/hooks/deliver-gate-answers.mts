@@ -196,7 +196,8 @@ async function startedGates(projectRoot: string, environment: NodeJS.ProcessEnv,
 // Answers recorded in the review browser reach the session that asked each gate with its next prompt, once, since the hook takes each answer it lists and so closes its gate,
 // and an approval answer reaches the checkout that asked its gate with the next prompt of any session there, once.
 export async function deliverGateAnswers({ input = process.stdin, environment = process.env, directory }: any = {}) {
-  const hookInput = JSON.parse(await readHookInput(input));
+  const { normalizeHookInput } = await import("../server/hook-relay.mjs");
+  const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
   const event = hookInput.hook_event_name ?? "UserPromptSubmit";
   // A resumed session lost a wait, and a new one never had it; compaction keeps a running wait.
   const start = event === "SessionStart" && ["resume", "startup", "clear"].includes(hookInput.source);
@@ -205,8 +206,8 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
   if (!folder) return null;
   const projectRoot = await realpath(folder);
   // A host names its session in the hook input, as its tool calls name it to Prism's server, so both find the same record of the gates the session asked.
-  // A new session asked no user gate yet, so only a resumed one or a prompt reads that record.
-  const resumed = start && hookInput.source === "resume";
+  // A new session asked no user gate yet, so only a resumed one or an Antigravity session start reads that record.
+  const resumed = start && (hookInput.source === "resume" || hookInput.antigravity === true);
   const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: hookInput.session_id });
   const own = !start || resumed ? await sessionGates(projectRoot, session, directory ?? noticeDirectory(environment)) : [];
   if (start) return startedGates(projectRoot, environment, own, resumed, hookInput);
@@ -346,5 +347,5 @@ async function main(input: NodeJS.ReadableStream) {
 
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("deliver-gate-answers", main);
+  await runHookCommand("deliver-gate-answers", main, hookText);
 }
