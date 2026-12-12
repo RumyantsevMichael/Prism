@@ -596,6 +596,15 @@
   font-size: var(--prism-font-size-xs);
 }
 
+/* A send hint shows at most two lines, so a long reason never pushes the reply box away from the popover's foot; its title holds the whole hint. */
+.note-composer-hint[data-send-hint] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 /* An agent session's second line in the mention picker wraps, so its state stays readable in a narrow composer. */
 .note-session-detail {
   white-space: normal;
