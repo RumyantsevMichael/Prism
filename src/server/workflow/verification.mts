@@ -305,6 +305,9 @@ async function askStanding(root: string, ask: SandboxAsk) {
     if (!sameShown(stated, ask.asked) || (ask.answered && !sameShown(ask.answered.shown, ask.asked))) return mismatched();
   }
   const resolution = await askResolution(root, ask);
+  // An ask that an earlier release made before Prism kept its own copy of the question cannot show that the page showed Prism's words, so it never allows:
+  // unanswered or allowed, it closes with a reason that says so, and verification asks again; a decline or a note acts as for any ask.
+  if (!ask.asked && !(resolution?.resolver === "review-app" && resolution.outcome === "answered" && resolution.choice !== ALLOW)) return closing(EARLIER_ASK_REASON)();
   const own = Boolean(ask.asked);
   if (!resolution) return (await stateGate(root, ask.initiative, ask.gate))?.pending ? { status: "approval_needed" } : null;
   const resolve = () => gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate }] }).catch(() => {});
@@ -329,6 +332,8 @@ const UNRECORDED_ALLOW_REASON = "No answer in this machine's review app allowed 
 
 // Whether the coordination state lives in a record store outside the project, where an agent working in the project cannot write a person's answer.
 const recordsOutsideProject = (root: string) => recordStoreOf(root).then((store) => Boolean(store?.external), () => false);
+
+const EARLIER_ASK_REASON = "Prism asked this question before it kept its own copy of the questions it asks, so it cannot check what the review page showed; Prism closed this gate and asks again.";
 
 const MISMATCHED_ANSWER_REASON = "No answer in a review app allowed this command: the question the review page showed did not match the one Prism asked, so Prism closed this gate and asks again.";
 
