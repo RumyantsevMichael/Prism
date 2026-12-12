@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.47.0](https://github.com/RumyantsevMichael/Prism/compare/v0.46.0...v0.47.0) (2026-12-12)
+
+
+### Added
+
+* add Google Antigravity harness support ([#715](https://github.com/RumyantsevMichael/Prism/issues/715)) ([a60be58](https://github.com/RumyantsevMichael/Prism/commit/a60be58eff0b9f620c583a1d5157d791072ae12d))
+* **review:** answer and reply on notes in one press ([#718](https://github.com/RumyantsevMichael/Prism/issues/718)) ([d570487](https://github.com/RumyantsevMichael/Prism/commit/d570487c7518a6f10af805972162f46dee5caa8d)), closes [#665](https://github.com/RumyantsevMichael/Prism/issues/665) [#716](https://github.com/RumyantsevMichael/Prism/issues/716)
+
+
+### Fixed
+
+* **store:** keep the read cache right when HEAD is unusual ([#699](https://github.com/RumyantsevMichael/Prism/issues/699)) ([94bfc36](https://github.com/RumyantsevMichael/Prism/commit/94bfc36679a9300055e7c2cae1a96daccda22747)), closes [#692](https://github.com/RumyantsevMichael/Prism/issues/692) [#693](https://github.com/RumyantsevMichael/Prism/issues/693)
+
 ## [0.46.0](https://github.com/RumyantsevMichael/Prism/compare/v0.45.0...v0.46.0) (2026-12-11)
 
 
