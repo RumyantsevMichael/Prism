@@ -748,7 +748,7 @@ function notesWritten(entries: { note: any }[], { since, until, target, reader =
   const inWindow = (at: string) => (since === null || at > since) && (until === null || at <= until);
   const heldFor = (deliveries: any[]) => deliveries.filter((delivery) => delivery.session && delivery.goesTo?.kind === "with-answer" && delivery.goesTo.gate === target);
   const found: any[] = [];
-  const settle: { note: string; reply: string | null; session: string }[] = [];
+  const settle: { note: string; reply: string | null; session: string; item: any }[] = [];
   const consider = (note: string, reply: string | null, written: any) => {
     if (written.author?.type !== "person") return;
     const held = heldFor(written.deliveries ?? []);
@@ -759,8 +759,11 @@ function notesWritten(entries: { note: any }[], { since, until, target, reader =
     }
     const mine = held.find((delivery) => delivery.session === reader);
     if (mine) {
-      found.push({ ...item, held: true });
-      if (mine.state === "pending") settle.push({ note, reply, session: reader });
+      // One that reached the session already, with this answer or as it went with it, is marked given, so a later read never gives it again as new.
+      const pending = mine.state === "pending";
+      const entry = { ...item, held: true, ...(pending ? {} : { given: true }) };
+      found.push(entry);
+      if (pending) settle.push({ note, reply, session: reader, item: entry });
     } else if (!held.length && inWindow(written.at)) found.push({ ...item, held: false });
   };
   for (const { note } of entries) {
@@ -770,21 +773,42 @@ function notesWritten(entries: { note: any }[], { since, until, target, reader =
   return { notes: found.sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : 0), settle };
 }
 
+/** The key under which an answer's held reply that a caller settles itself names its delivery, which JSON never writes. */
+export const HELD_SETTLE = Symbol("prism.heldSettle");
+
 // The notes of a gate's answer that one read carries, with each held reply that the answer delivers to its reader recorded delivered with it, in the notes of the artifact at location.
-async function answerNotesRead(seen: any, location: string, written: ReturnType<typeof notesWritten>) {
-  if (written.settle.length && seen?.root) {
-    const { deliverWithAnswer } = await import("./note-deliveries.mjs");
-    await deliverWithAnswer(seen.root, location, written.settle).catch(() => {});
+// With settle false, each such reply instead names its delivery under HELD_SETTLE, for a caller that records only the ones it shows, with settleHeldNotes.
+async function answerNotesRead(seen: any, location: string, written: ReturnType<typeof notesWritten>, settle = true) {
+  if (!written.settle.length || typeof seen?.root !== "string") return written.notes;
+  if (!settle) {
+    for (const { item, ...delivery } of written.settle) item[HELD_SETTLE] = { root: seen.root, location, delivery };
+    return written.notes;
   }
+  const { deliverWithAnswer } = await import("./note-deliveries.mjs");
+  await deliverWithAnswer(seen.root, location, written.settle.map(({ item: _item, ...delivery }) => delivery)).catch(() => {});
   return written.notes;
+}
+
+/** Records delivered with their answer the held replies among notes that a read with settle false returned and its caller showed. */
+export async function settleHeldNotes(notes: any[]) {
+  const { deliverWithAnswer } = await import("./note-deliveries.mjs");
+  const byPlace = new Map<string, { root: string; location: string; deliveries: any[] }>();
+  for (const note of notes) {
+    const named = note?.[HELD_SETTLE];
+    if (!named) continue;
+    const key = `${named.root}\0${named.location}`;
+    if (!byPlace.has(key)) byPlace.set(key, { root: named.root, location: named.location, deliveries: [] });
+    byPlace.get(key)!.deliveries.push(named.delivery);
+  }
+  for (const { root, location, deliveries } of byPlace.values()) await deliverWithAnswer(root, location, deliveries).catch(() => {});
 }
 
 const currentAnswerReader = async () => (await import("./note-deliveries.mjs")).answerReader();
 
 /** What people wrote in an artifact's notes while a gate waited, as notesWritten gives it to this call's answer reader. */
-export async function answerNotesOn(seen: any, scope: any, address: any, artifact: Artifact, window: { since: string | null; until: string | null; target: string }) {
+export async function answerNotesOn(seen: any, scope: any, address: any, artifact: Artifact, window: { since: string | null; until: string | null; target: string }, { settle = true }: { settle?: boolean } = {}) {
   const written = notesWritten((await readModel(seen, scope, address, artifact)).notes, { ...window, reader: await currentAnswerReader() });
-  return answerNotesRead(seen, artifactLocation(scope, address), written);
+  return answerNotesRead(seen, artifactLocation(scope, address), written, settle);
 }
 
 // The note-gate target of a question on an artifact, as the review app names it.

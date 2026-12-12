@@ -218,8 +218,12 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
     }
     await approvals.receive(approved.filter((item: any) => shown(answers, item)));
     text = answers.text;
-    const notes = answerNotesText(lines, MAX_CONTEXT_CHARACTERS - text.length - 1);
+    const room = MAX_CONTEXT_CHARACTERS - text.length - 1;
+    const notes = answerNotesText(lines, room);
     if (notes) text = `${text}\n${notes}`;
+    // Only the held replies that the context shows go with their answer now; the rest stay pending for a later prompt or read.
+    const { settleHeldNotes } = await import("../server/workflow/artifact-notes.mjs");
+    await settleHeldNotes(keptNoteLines(lines, room).map((line) => line.item)).catch(() => {});
   } else {
     await approvals.receive([]);
   }
@@ -231,7 +235,7 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
 
 const shown = (answers: { shown: any[] }, item: any) => answers.shown.includes(item);
 
-type NoteLine = { gate: string; held: boolean; line: string };
+type NoteLine = { gate: string; held: boolean; line: string; item?: any };
 
 // The answered gates that the hook shows, with the target and documents of each, whose answers carry their notes.
 const carriedOf = (gates: any[], approved: any[], answers: { shown: any[] }) => [
@@ -246,8 +250,8 @@ async function answerNoteLines(projectRoot: string, carried: { gate: any; target
   const { answerNotes } = await import("../server/workflow/store-artifacts.mjs");
   const lines: NoteLine[] = [];
   for (const { gate, target, documents } of carried) {
-    const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer?.answeredAt ?? null, documents: documents.filter((item) => typeof item === "string") });
-    for (const note of notes) lines.push({ gate: gate.id, held: note.held === true, line: answerNoteLine(note).replace(/^- /, `- With gate ${gate.id}: `) });
+    const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer?.answeredAt ?? null, documents: documents.filter((item) => typeof item === "string"), settle: false });
+    for (const note of notes) lines.push({ gate: gate.id, held: note.held === true, line: answerNoteLine(note).replace(/^- /, `- With gate ${gate.id}: `), item: note });
   }
   return lines;
 }
@@ -255,21 +259,28 @@ async function answerNoteLines(projectRoot: string, carried: { gate: any; target
 // The held replies first under their heading, then the context notes under theirs, cut to the room left, with a line that counts the rest, which always stays; "" when the answers carry none.
 export function answerNotesText(lines: NoteLine[], room: number) {
   if (!lines.length) return "";
+  const kept = keptNoteLines(lines, room);
+  return renderNoteLines(kept, lines.length - kept.length);
+}
+
+// The note lines that fit the room, held replies first, with the count line of the rest kept in it.
+function keptNoteLines(lines: NoteLine[], room: number) {
   const ordered = [...lines.filter((line) => line.held), ...lines.filter((line) => !line.held)];
-  const render = (list: NoteLine[], left: number) => {
-    const held = list.filter((line) => line.held), context = list.filter((line) => !line.held);
-    return [
-      ...(held.length ? [HELD_NOTES_HEADING, ...held.map((line) => line.line)] : []),
-      ...(context.length ? [CONTEXT_NOTES_HEADING, ...context.map((line) => line.line)] : []),
-      ...(left ? [notesLeftOut(left)] : [])
-    ].join("\n");
-  };
   const kept: NoteLine[] = [];
   for (const [index, line] of ordered.entries()) {
-    if (render([...kept, line], ordered.length - index - 1).length > room) break;
+    if (renderNoteLines([...kept, line], ordered.length - index - 1).length > room) break;
     kept.push(line);
   }
-  return render(kept, ordered.length - kept.length);
+  return kept;
+}
+
+function renderNoteLines(list: NoteLine[], left: number) {
+  const held = list.filter((line) => line.held), context = list.filter((line) => !line.held);
+  return [
+    ...(held.length ? [HELD_NOTES_HEADING, ...held.map((line) => line.line)] : []),
+    ...(context.length ? [CONTEXT_NOTES_HEADING, ...context.map((line) => line.line)] : []),
+    ...(left ? [notesLeftOut(left)] : [])
+  ].join("\n");
 }
 
 // The delivered notes whose text, as deliveredText renders it, fits the room left; a note that does not fit is not taken, so it waits for the session's next Prism result or wait.

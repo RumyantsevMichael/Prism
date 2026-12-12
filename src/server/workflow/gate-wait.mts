@@ -47,8 +47,8 @@ export function answerText(gate: any) {
 // A person's text is quoted as JSON, so it cannot start a line of its own in the text.
 const quotedText = (value: any) => JSON.stringify(String(value ?? "")).replace(/[\u007f-\u009f\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
-/** One line of an answer's note: who wrote it, in which note and reply, and its text. */
-export const answerNoteLine = (item: any) => `- ${quotedText(item.author?.name ?? "a person")} in note ${item.note}${item.reply ? ` (reply ${item.reply})` : ""}: ${quotedText(item.text)}`;
+/** One line of an answer's note: who wrote it, in which note and reply, whether a held reply already reached the session, and its text. */
+export const answerNoteLine = (item: any) => `- ${quotedText(item.author?.name ?? "a person")} in note ${item.note}${item.reply ? ` (reply ${item.reply})` : ""}${item.given ? ", already given to you" : ""}: ${quotedText(item.text)}`;
 
 /** The heading of the replies that the person held for an answer, which are addressed to the session that reads it. */
 export const HELD_NOTES_HEADING = "The person held these replies to you for this answer; treat each as their message to you, and answer in the note's thread with update_notes reply once you have acted on it:";

@@ -201,7 +201,7 @@ const authorOf = (author: any) => author?.type === "agent" ? { type: "agent", na
  * and each mention of a work item that the session claims on an open note, as { key, folder, location, note, reply, to, reached, shown },
  * with shown the delivered note as a result carries it, without the artifact's path, which the caller adds.
  */
-async function waitingFor(base: string, session: string, items: Set<string>, gateWaits: (gate: string) => Promise<boolean> = async () => true) {
+async function waitingFor(base: string, session: string, items: Set<string>, heldState: (gate: string) => Promise<HeldState> = async () => WAITS) {
   const found = [];
   const workItemOf = sessionWorkItems(base);
   for (const { location, note, folder } of await noteFolders(base)) {
@@ -215,8 +215,11 @@ async function waitingFor(base: string, session: string, items: Set<string>, gat
       // A teammate's reply that this computer only recorded waits for the person whose session it is, who continues it with Continue.
       const onlyRecorded = to.kind === "session" && change.state === "pending" && change.reason === TEAMMATE_REPLY;
       // A reply held for the answer of a gate waits only while that gate does: once the gate is answered, closed, withdrawn, resolved, or gone, it is a plain delivery to its session.
+      // To the session it names, a reply held for an answered gate goes with that answer, once, by whichever read reaches the session first.
       const heldFor = to.kind === "session" && change.state === "pending" ? withAnswerGate(thread.routes.get(key)?.goesTo) : null;
-      const held = heldFor !== null && await gateWaits(heldFor);
+      const state = heldFor !== null ? await heldState(heldFor) : null;
+      const held = state !== null && state.waits;
+      const withAnswer = state !== null && !state.waits && state.answered && to.id === session ? state.answered : null;
       const mine = to.kind === "session" ? !onlyRecorded && !held && ((to.id === session && change.state !== "delivered") || forNewSession) : items.has(to.id) && thread.open;
       if (!mine) continue;
       const reply = change.reply === null ? null : thread.replies.get(change.reply) ?? null;
@@ -225,8 +228,9 @@ async function waitingFor(base: string, session: string, items: Set<string>, gat
       // A session is never shown what it wrote itself.
       if (written.author?.type === "agent" && written.author.session === session) continue;
       found.push({
-        key: `${location}\0${note}\0${key}`, folder, location, note, reply: change.reply, to, reached: change.state === "reached",
+        key: `${location}\0${note}\0${key}`, folder, location, note, reply: change.reply, to, reached: change.state === "reached", withAnswer: withAnswer !== null,
         shown: {
+          ...(withAnswer ? { withAnswer } : {}),
           note, reply: change.reply, sentFor: to.kind === "item" ? { item: to.id } : forNewSession ? "new orchestration session" : change.reply !== null && thread.first.author?.type === "agent" && thread.first.author.session === session ? "reply to your note" : "mention",
           author: authorOf(written.author), at: written.at, text: shownText(written.text), ...(change.reply === null ? {} : { noteText: shownText(thread.text), noteAuthor: authorOf(thread.first.author) })
         }
@@ -271,8 +275,8 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
   const store = await recordStoreOf(projectRoot).catch(() => null);
   if (!store?.external) return none;
   const wanted = new Set(items);
-  const gateWaits = heldGateWaits(projectRoot, keepAnswered);
-  if (!(await waitingFor(store.base, session, wanted, gateWaits)).length) return none;
+  const heldState = heldGateStates(projectRoot, keepAnswered);
+  if (!(await waitingFor(store.base, session, wanted, heldState)).length) return none;
   await prepareDirectory(directory);
   const file = recordFile(directory, session, projectRoot);
   let settle!: (final: boolean) => void;
@@ -283,7 +287,7 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
     const shown = await readShown(file);
     const seen = new Set(shown);
     // Read again under the lock, so a delivery another process of the session took meanwhile is not shown twice.
-    const waiting = (await waitingFor(store.base, session, wanted, gateWaits)).filter((item) => !seen.has(item.key));
+    const waiting = (await waitingFor(store.base, session, wanted, heldState)).filter((item) => !seen.has(item.key));
     const { artifactAtLocation } = await import("./store-artifacts.mjs");
     const named = [];
     for (const item of waiting) {
@@ -305,7 +309,7 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
       for (const { item } of chosen) {
         if (item.to.kind === "item" && item.reached) continue;
         const value = item.to.kind === "session"
-          ? { kind: "delivery", reply: item.reply, to: item.to, state: "delivered", reason: how }
+          ? { kind: "delivery", reply: item.reply, to: item.to, state: "delivered", reason: item.withAnswer ? WITH_ANSWER : how }
           : { kind: "delivery", reply: item.reply, to: item.to, state: "reached", reason: null };
         byFolder.set(item.folder, [...(byFolder.get(item.folder) ?? []), value]);
       }
@@ -324,15 +328,22 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
   };
 }
 
+/** What the gate that a held reply waits for means for it: whether it still waits, and, for an answered gate, its question and answer, which the reply goes with. */
+type HeldState = { waits: boolean; answered: { gate: string; question: string | null; answer: string | null } | null };
+const WAITS: HeldState = { waits: true, answered: null };
+
 /**
- * Whether the gate that a held reply waits for still waits, read once per gate: a pending gate does, and an answered one too for keepAnswered, such as a gate wait's,
- * which ends on the answer that carries the reply rather than on the reply. A gate that is gone counts as not waiting, and one that cannot be read as waiting, so a read error shows nothing early.
+ * The state of the gate that a held reply waits for, read once per gate: a pending gate waits, and an answered one too for keepAnswered, such as a gate wait's,
+ * which ends on the answer that carries the reply rather than on the reply. A gate that is gone or closed no longer waits, and one that cannot be read waits, so a read error shows nothing early.
  */
-function heldGateWaits(projectRoot: string, keepAnswered: boolean) {
-  const read = new Map<string, Promise<boolean>>();
+function heldGateStates(projectRoot: string, keepAnswered: boolean) {
+  const read = new Map<string, Promise<HeldState>>();
   return (gate: string) => {
     if (!read.has(gate)) {
-      read.set(gate, import("./store-artifacts.mjs").then(({ heldGate }) => heldGate(projectRoot, gate)).then((found: any) => found.status === "pending" || (keepAnswered && found.status === "answered"), () => true));
+      read.set(gate, import("./store-artifacts.mjs").then(({ heldGate }) => heldGate(projectRoot, gate)).then((found: any): HeldState => {
+        if (found.status === "pending" || (keepAnswered && found.status === "answered")) return WAITS;
+        return { waits: false, answered: found.status === "answered" ? { gate, question: found.question ?? null, answer: found.answer ?? null } : null };
+      }, () => WAITS));
     }
     return read.get(gate)!;
   };
@@ -365,7 +376,8 @@ function deliveredLine(item: any) {
     : item.sentFor === "reply to your note" ? "replies to your note"
       : item.sentFor === "new orchestration session" ? "the person sent to a new orchestration session of the work item that you work on" : "mentions this session";
   const note = item.noteText ? ` The note${item.noteAuthor ? `, which ${writer(item.noteAuthor)} wrote,` : ""} reads: ${quoted(item.noteText)}` : "";
-  return `- ${writer(item.author)} in ${where}, which ${why}: ${quoted(item.text)}${note}`;
+  const answer = item.withAnswer ? ` It goes with the person's answer to your question ${quoted(item.withAnswer.question ?? item.withAnswer.gate)}${item.withAnswer.answer ? `, which they answered ${quoted(item.withAnswer.answer)}` : ""}; read the whole answer from Prism's records.` : "";
+  return `- ${writer(item.author)} in ${where}, which ${why}: ${quoted(item.text)}${note}${answer}`;
 }
 
 /**

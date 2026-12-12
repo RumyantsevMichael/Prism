@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { isolateGit } from "./fixtures/workspace-artifacts.mjs";
-import { INITIATIVE, LOCATION, PLAN, actionOf, apply, askQuestion, deliveryOf, listing, noteOf, noteTarget, posixOnly, questionTarget, reply, replyProject, result, sessionTargets } from "./fixtures/reply-continues.mjs";
-import { pause } from "./fixtures/wait.mjs";
+import { CLAUDE_SESSION, INITIATIVE, LOCATION, PLAN, QUESTION, get, actionOf, apply, askQuestion, deliveryOf, listing, noteOf, noteTarget, posixOnly, questionTarget, reply, replyProject, result, sessionTargets } from "./fixtures/reply-continues.mjs";
+import { pause, settled } from "./fixtures/wait.mjs";
 import { thisMachine } from "../../dist/server/workflow/gate-continuations.mjs";
 import { sessionHolder } from "../../dist/server/workflow/slice-claims.mjs";
 import { answerNotesText as waitNotesText, CONTEXT_NOTES_HEADING, HELD_NOTES_HEADING } from "../../dist/server/workflow/gate-wait.mjs";
-import { answerNotesText as hookNotesText, notesLeftOut } from "../../dist/hooks/deliver-gate-answers.mjs";
+import { answerNotesText as hookNotesText, deliverGateAnswers, notesLeftOut } from "../../dist/hooks/deliver-gate-answers.mjs";
 
 // A reply held for a gate's answer never starts or continues a session on a read, reaches the session it names and no other, and, once its gate no longer waits,
 // reaches that session as a plain delivery in its next result.
@@ -124,4 +126,70 @@ test("the prompt hook keeps the line that counts the notes it leaves out, even w
   assert.equal(none, notesLeftOut(2));
   const some = hookNotesText(lines, 400).split("\n");
   assert.deepEqual(some, [HELD_NOTES_HEADING, lines[1].line, notesLeftOut(1)], "a held reply comes first, and the count line names the rest");
+});
+
+const WITH_ANSWER = "with the answer to its question";
+const given = (gate) => (gate?.answer?.notes ?? []).map((item) => [item.text, item.held, item.given === true]);
+
+async function answerHeld(review, gate) {
+  const action = actionOf(await listing(review.base, questionTarget(gate), review.headers), "gate.answer");
+  assert.equal((await apply(review.base, { action: "gate.answer", target: questionTarget(gate), input: { choice: "first" }, revision: action.revision }, review.headers)).status, 200);
+}
+
+test("a resumed session's first Prism result carries an answered question's held reply once, with that answer, and the answer read never gives it again", { skip: posixOnly }, async (context) => {
+  const { s, review, agent, note, holder, version } = await replyProject(context, { plans: HOLD });
+  const { note: questionNote, gate } = await askQuestion(agent, version);
+  assert.equal((await reply(review, note, "Two days.")).status, 200);
+  await answerHeld(review, gate);
+  await settled(() => s.starts(), (list) => list.length === 1);
+  const first = result(await agent.call("get_roadmap", {}));
+  const carriedNotes = (first.deliveredNotes ?? []).filter((item) => item.text === "Two days.");
+  assert.equal(carriedNotes.length, 1);
+  assert.deepEqual([carriedNotes[0].withAnswer?.question, carriedNotes[0].withAnswer?.answer], [QUESTION.question, "First"], "it goes with the answer to its question");
+  const delivery = await deliveryOf(agent, note, "Two days.", holder);
+  assert.deepEqual([delivery.state, delivery.reason], ["delivered", WITH_ANSWER]);
+  assert.deepEqual(given((await noteOf(agent, questionNote)).gate), [["Two days.", true, true]], "the answer read shows it only as already given");
+  assert.deepEqual((result(await agent.call("get_roadmap", {})).deliveredNotes ?? []).filter((item) => item.text === "Two days."), [], "it is given once");
+  assert.equal(s.starts().length, 1, "the answer's resume is the only continuation");
+});
+
+test("the resumed session's prompt hook gives an answered question's held reply with the question's answer, once", { skip: posixOnly }, async (context) => {
+  const { s, review, agent, note, holder, version } = await replyProject(context, { plans: HOLD });
+  const { note: questionNote, gate } = await askQuestion(agent, version);
+  assert.equal((await reply(review, note, "Two days.")).status, 200);
+  await answerHeld(review, gate);
+  await settled(() => s.starts(), (list) => list.length === 1);
+  const app = await realpath(await mkdtemp(path.join(os.tmpdir(), "prism-held-hook-")));
+  context.after(() => rm(app, { recursive: true, force: true }));
+  const prompt = () => Readable.from([JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: CLAUDE_SESSION, cwd: s.root, prompt: "Prism: the person answered your question" })]);
+  const out = (await deliverGateAnswers({ input: prompt(), environment: { ...s.env, PRISM_REVIEW_APP_DIR: app } }))?.hookSpecificOutput?.additionalContext ?? "";
+  assert.equal(out.split("\"Two days.\"").length - 1, 1, out);
+  assert.ok(out.includes(`goes with the person's answer to your question "${QUESTION.question}", which they answered "First"`), out);
+  const delivery = await deliveryOf(agent, note, "Two days.", holder);
+  assert.deepEqual([delivery.state, delivery.reason], ["delivered", WITH_ANSWER]);
+  const again = (await deliverGateAnswers({ input: prompt(), environment: { ...s.env, PRISM_REVIEW_APP_DIR: app } }))?.hookSpecificOutput?.additionalContext ?? "";
+  assert.equal(again.includes("Two days."), false, "the next prompt does not give it again");
+  assert.deepEqual(given((await noteOf(agent, questionNote)).gate), [["Two days.", true, true]]);
+});
+
+test("a page request to a review server that a tool call started reads answers with no reader, so it settles no held reply", { skip: posixOnly }, async (context) => {
+  const { store, review, agent, note, version } = await replyProject(context);
+  const { gate } = await askQuestion(agent, version);
+  assert.equal((await reply(review, note, "Two days.")).status, 200);
+  const url = result(await agent.call("get_review_url", {})).url;
+  const base = url.split("#")[0].replace(/\/$/, "");
+  await answerHeld(review, gate);
+  const states = async () => {
+    const folder = path.join(store, "artifact-notes", ...LOCATION.split("/"), note);
+    const found = [];
+    for (const name of (await readdir(folder)).sort()) {
+      const value = JSON.parse(await readFile(path.join(folder, name), "utf8"));
+      if (value.kind === "delivery") found.push(value.state);
+    }
+    return found;
+  };
+  assert.equal((await states()).at(-1), "pending");
+  await listing(base, questionTarget(gate));
+  await get(base, `api/artifact?path=${encodeURIComponent(PLAN)}`);
+  assert.equal((await states()).at(-1), "pending", "a browser request is not the session reading the answer");
 });

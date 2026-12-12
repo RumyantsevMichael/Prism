@@ -2012,13 +2012,13 @@ export const GATE_TARGET = Symbol("prism.gateTarget");
  * A read that fails throws, so a caller never takes a gate it could not read for a closed one.
  */
 export async function heldGate(projectRoot: string, target: string) {
-  const closed = { target, question: null as string | null, askedAt: null as string | null, status: "closed", answeredAt: null as string | null, documents: [] as string[], asker: null as string | null };
+  const closed = { target, question: null as string | null, askedAt: null as string | null, status: "closed", answeredAt: null as string | null, answer: null as string | null, documents: [] as string[], asker: null as string | null };
   const question = /^note-gate:([^:]+):(.+)#(gate-[0-9a-f]{16})$/.exec(target);
   if (question) {
     const found = await storeQuestionTarget(projectRoot, question[1], question[2], question[3]);
     if (!found) return closed;
     const status = found.gate.status === "pending" || found.gate.status === "answered" ? found.gate.status : "closed";
-    return { target, question: found.gate.question, askedAt: found.gate.askedAt, status, answeredAt: found.gate.answer?.answeredAt ?? null, documents: [found.location], asker: found.author?.type === "agent" ? found.author.session : null };
+    return { target, question: found.gate.question, askedAt: found.gate.askedAt, status, answeredAt: found.gate.answer?.answeredAt ?? null, answer: answerLabel(found.gate), documents: [found.location], asker: found.author?.type === "agent" ? found.author.session : null };
   }
   const { readGateAsker } = await import("./gate-askers.mjs");
   const approval = /^approval:(approval-[0-9a-f]{8,32})$/.exec(target);
@@ -2028,7 +2028,7 @@ export async function heldGate(projectRoot: string, target: string) {
     const seen = await seenScopes(projectRoot);
     const address = artifactAddress(seen.kinds, found.artifact.path);
     const asker = (await readGateAsker(projectRoot, { gate: approval[1] })).holder;
-    return { target, question: found.gate.question, askedAt: found.gate.askedAt, status: found.gate.answer ? "answered" : "pending", answeredAt: found.gate.answer?.answeredAt ?? null, documents: address ? [artifactLocation(found.artifact.scope, address)] : [], asker };
+    return { target, question: found.gate.question, askedAt: found.gate.askedAt, status: found.gate.answer ? "answered" : "pending", answeredAt: found.gate.answer?.answeredAt ?? null, answer: answerLabel(found.gate), documents: address ? [artifactLocation(found.artifact.scope, address)] : [], asker };
   }
   const initiativeGate = /^gate:([^/]+)\/(.+)$/.exec(target);
   if (!initiativeGate) return closed;
@@ -2042,7 +2042,16 @@ export async function heldGate(projectRoot: string, target: string) {
     if (placed) documents.push(placed.location);
   }
   const asker = (await readGateAsker(projectRoot, { initiative: initiativeGate[1], gate: gate.id })).holder;
-  return { target, question: gate.question, askedAt: gate.askedAt, status: gate.answer ? "answered" : "pending", answeredAt: gate.answer?.answeredAt ?? null, documents, asker };
+  return { target, question: gate.question, askedAt: gate.askedAt, status: gate.answer ? "answered" : "pending", answeredAt: gate.answer?.answeredAt ?? null, answer: answerLabel(gate), documents, asker };
+}
+
+// A gate's answer as one line: the chosen option's label, or the free answer, and the person's note; null for a gate without an answer.
+function answerLabel(gate: any): string | null {
+  const answer = gate?.answer;
+  if (!answer) return null;
+  const choice = answer.choice === null || answer.choice === undefined ? null : (Array.isArray(gate.options) ? gate.options.find((option: any) => option?.id === answer.choice)?.label : null) ?? String(answer.choice);
+  const note = typeof answer.note === "string" && answer.note ? answer.note : null;
+  return [choice, note].filter(Boolean).join(" — ") || null;
 }
 
 /**
@@ -2084,7 +2093,7 @@ export async function pendingGateAsked(projectRoot: string, holder: string, { lo
  * oldest first, as { note, reply, text, author, at, held }, held true for one held for this gate's answer. documents are checkout paths or { location }; one that no seen scope holds is left out.
  * A store that cannot be read gives none, since the answer itself still reaches the session.
  */
-export async function answerNotes(projectRoot: string, { target, askedAt, answeredAt, documents }: { target: string; askedAt: string | null; answeredAt: string | null; documents: (string | { location: string })[] }) {
+export async function answerNotes(projectRoot: string, { target, askedAt, answeredAt, documents, settle = true }: { target: string; askedAt: string | null; answeredAt: string | null; documents: (string | { location: string })[]; settle?: boolean }) {
   try {
     if (!documents.length || (((await readWorkflowConfig(projectRoot)).workspace?.store ?? null) === null)) return [];
     const seen = await seenScopes(projectRoot);
@@ -2097,7 +2106,7 @@ export async function answerNotes(projectRoot: string, { target, askedAt, answer
       const held = await atLocation(seen, location);
       if (!held) continue;
       const artifact = await currentArtifact(seen, held.scope, held.address, location);
-      if (artifact) found.push(...await answerNotesOn(seen, held.scope, held.address, artifact, { since: askedAt, until: answeredAt, target }));
+      if (artifact) found.push(...await answerNotesOn(seen, held.scope, held.address, artifact, { since: askedAt, until: answeredAt, target }, { settle }));
     }
     return found.sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : 0);
   } catch {
