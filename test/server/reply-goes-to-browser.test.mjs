@@ -116,7 +116,7 @@ test("clause 23: the target chosen in Goes to is the one the reply is sent on", 
   await repainted(page);
   assert.equal((await sendHint(composer).innerText()).trim(), resume.consequence);
   await send(composer, "Two days.");
-  const delivery = await settled(() => deliveryOf(agent, note, "Two days.", holder), Boolean);
+  const delivery = await settled(() => deliveryOf(agent, note, "Two days.", holder), (found) => Boolean(found) && found.state !== "pending");
   assert.equal(delivery.goesTo.kind, "resume");
   assert.equal(delivery.state, "delivered");
   assert.deepEqual(page.errors, []);
