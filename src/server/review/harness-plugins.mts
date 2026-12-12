@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CREDENTIAL_VARIABLE, GIT_SETTING, storeGitSettings } from "../machine-environment.mjs";
@@ -8,7 +8,7 @@ import { execGitAsync } from "../git.mjs";
 import { PLUGIN_ROOT, pluginVersion } from "../plugin-root.mjs";
 import { commandLine } from "../session/launch-confirmation.mjs";
 import { resolveDefinition, strippedEnvironment } from "../session/launch-hosts.mjs";
-import { writeAtomically } from "../workflow/artifact-store.mjs";
+import { renameWhenFree, writeAtomically } from "../workflow/artifact-store.mjs";
 import { killGroup } from "../workflow/verification.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
 import { checkSuccessor } from "./successor.mjs";
@@ -358,7 +358,7 @@ async function stageAntigravityPlugin({ folder, release, env, stepMs }: { folder
       await rm(path.join(staging, ".git"), { recursive: true, force: true });
     }
     await rm(target, { recursive: true, force: true });
-    await rename(staging, target);
+    await renameWhenFree(staging, target);
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => {});
     throw error;

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
+import { renameWhenFree } from "./artifact-store.mjs";
 import { claimHolder } from "./slice-claims.mjs";
 import { codexTurnMetadata } from "./codex-turn-metadata.mjs";
 import { parseStoreJson } from "./store-json.mjs";
@@ -171,7 +172,12 @@ export async function recordAntigravityLink({
   const file = linkFile(directory, child);
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ childConversationId: child, parentConversationId: parent, at: new Date(now).toISOString() })}\n`, { mode: 0o600 });
-  await rename(temporary, file);
+  try {
+    await renameWhenFree(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
   return true;
 }
 
@@ -229,7 +235,12 @@ export async function recordPendingAntigravitySpawn({
   const target = path.join(pendingDir, filename);
   const temporary = `${target}.${randomBytes(4).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ parentConversationId: parent, workspaces, issuedAt: now })}\n`, { mode: 0o600 });
-  await rename(temporary, target);
+  try {
+    await renameWhenFree(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
   return true;
 }
 
@@ -260,7 +271,13 @@ export async function resolvePendingAntigravitySpawn({
       await rm(`${pendingFile}.claim`, { force: true }).catch(() => {});
       continue;
     }
-    const payload = parseStoreJson(await readFile(pendingFile, "utf8").catch(() => ""));
+    let payload: any = null;
+    try {
+      const raw = await readFile(pendingFile, "utf8");
+      payload = raw ? parseStoreJson(raw) : null;
+    } catch {
+      continue;
+    }
     if (!payload || typeof payload.issuedAt !== "number" || now - payload.issuedAt > ANTIGRAVITY_PENDING_TTL_MS) {
       await rm(pendingFile, { force: true }).catch(() => {});
       continue;
@@ -279,11 +296,22 @@ export async function resolvePendingAntigravitySpawn({
       ownsClaim = true;
     } catch (error: any) {
       if (error?.code !== "EEXIST") continue;
-      const claim = parseStoreJson(await readFile(claimFile, "utf8").catch(() => ""));
+      let claim: any = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const raw = await readFile(claimFile, "utf8");
+          if (raw) { claim = parseStoreJson(raw); break; }
+        } catch {}
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       if (claim?.childConversationId !== child) continue;
     }
-    await recordAntigravityLink({ childConversationId: child, parentConversationId: parent, directory, now });
-    if (ownsClaim) await rm(pendingFile, { force: true }).catch(() => {});
+    if (ownsClaim) {
+      await recordAntigravityLink({ childConversationId: child, parentConversationId: parent, directory, now });
+      await rm(pendingFile, { force: true }).catch(() => {});
+    } else {
+      await recordAntigravityLink({ childConversationId: child, parentConversationId: parent, directory, now });
+    }
     return resolveAntigravityRoot(child, { directory, now });
   }
   return existing;
@@ -416,7 +444,12 @@ export async function issueAntigravityCallTicket({
   const target = path.join(bucket, filename);
   const temporary = `${target}.${randomBytes(4).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify(ticket)}\n`, { mode: 0o600 });
-  await rename(temporary, target);
+  try {
+    await renameWhenFree(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
   return { digest, ticket };
 }
 
@@ -479,7 +512,12 @@ export async function recordCallAgent({ session, toolUseId, agentId, directory =
   const file = recordFile(directory, session, text(toolUseId));
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temporary, `${JSON.stringify({ agentId: text(agentId), at: new Date(now).toISOString() })}\n`, { mode: 0o600 });
-  await rename(temporary, file);
+  try {
+    await renameWhenFree(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
   return true;
 }
 
