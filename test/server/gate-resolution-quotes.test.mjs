@@ -100,7 +100,7 @@ test("clause 34: orchestration quotes a chat answer only where the review app is
   assert.match(orchestrate, /`quote`/);
   assert.match(orchestrate, /unreachable/);
   assert.doesNotMatch(orchestrate, /for a decision answered in conversation with the chosen option's id as `choice`/);
-  const workflow = skill("workflow");
+  const workflow = `${skill("workflow")}\n${readFileSync(fileURLToPath(new URL("../../skills/workflow/references/common-terms.md", import.meta.url)), "utf8")}`;
   assert.match(workflow, /\| Review app reachability \|/);
   assert.match(workflow, /PRISM_REVIEW_APP_REACHABLE/);
 });
