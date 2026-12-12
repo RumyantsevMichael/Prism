@@ -266,7 +266,8 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
       // A note that a person's reply or mention delivered to the waiting session ends the wait with it, once, while no answer has been found.
       // The deliveries stay held, not delivered, until the wait's result is written: the caller commits the hold under DELIVERY_HOLD then, or releases it when the result is dropped.
       if (!result && !last && deliveries && !signal?.aborted) {
-        const hold = await holdDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait }).catch(() => null);
+        // A reply held for an answer the person just gave waits for the next read, which ends the wait with that answer and carries the reply in it.
+        const hold = await holdDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait, keepAnswered: true }).catch(() => null);
         if (hold?.delivered.length) return (value = { status: "noted", deliveredNotes: hold.delivered, waiting: ids, gateIds: ids, [DELIVERY_HOLD]: hold });
       }
       if (result) {

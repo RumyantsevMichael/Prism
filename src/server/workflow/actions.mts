@@ -21,7 +21,7 @@ import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
 import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, heldGate, pendingApprovalGates, pendingGateAsked, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
 import { locationArtifact, NOTE_ID, scopeFolder } from "./artifact-paths.mjs";
-import { continueSent, deliverWithAnswer, heldDeliveries, NO_RECORD, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
+import { continueSent, heldDeliveries, heldHere, NO_RECORD, rememberHeldHere, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY, type ReplyGoal } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
@@ -252,10 +252,6 @@ async function readTarget(projectRoot: string, parsed: any, indexer: any, state 
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
     if (!found) throw unknownTarget(parsed.reference);
-    // A reply that this computer held for a gate that closed meanwhile, such as one another session resolved, is sent on once its note is read.
-    if (await settleHeldReplies(projectRoot, found.location, { note: parsed.note, env, readOptions })) {
-      return readTarget(projectRoot, parsed, indexer, state, env, checkouts, readOptions);
-    }
     const person = { name: (await authorOf(projectRoot, { store: true })).name, host: personHost() };
     return { ...parsed, artifact: found, noteRecord: found.note, person };
   }
@@ -1143,8 +1139,15 @@ const NOTE_CONTINUE = {
   after: (values: any) => ({ goesTo: values.goesTo ?? null })
 };
 
-// Each delivery that a press continued here records it in its continuation record, so a later Continue does not start the same session again.
+// The note-delivery target of a delivery to a session in the notes of the artifact at a location.
+const deliveryTargetOf = (scope: any, location: string, delivery: { note: string; reply: string | null; session: string }) =>
+  `note-delivery:${scope.label}:${belowScopeFolder(scope, location)}#${delivery.note}${delivery.reply === null ? "" : `/${delivery.reply}`}@${delivery.session}`;
+
+// Each delivery that a press continued here records it in its continuation record, so a later Continue does not start the same session again,
+// and each that it held for a gate's answer is remembered on this computer, so a withdrawal of that gate pressed here sends it on.
 async function recordContinued(projectRoot: string, scope: any, location: string, deliveries: any[], goals: Map<string, ReplyGoal>, env: NodeJS.ProcessEnv) {
+  const held = deliveries.filter((delivery) => goals.get(delivery.session)?.mode === "held" && delivery.state === "pending");
+  await rememberHeldHere(held.map((delivery) => deliveryTargetOf(scope, location, delivery)), env).catch(() => {});
   for (const delivery of deliveries) {
     const goal: any = goals.get(delivery.session);
     if (goal?.mode !== "target" || !goal.option.machine?.thisMachine || delivery.state === "not-reached") continue;
@@ -1155,26 +1158,16 @@ async function recordContinued(projectRoot: string, scope: any, location: string
 }
 
 /**
- * Settles the replies held for a gate's answer in the notes of the store artifact at a location, or of one note there, whose gate no longer waits:
- * one whose gate was answered is recorded delivered with that answer, which carried it, and one whose gate closed without an answer is sent once,
- * by the computer that sent it, on the target it would have had without the gate. Answers whether it sent any on.
+ * Sends on, once each, the replies held for the answer of a gate that a press on this computer withdrew, in the notes of the store artifact at a location,
+ * on the target each would have had without the gate; only a reply that this computer's person held is sent on here, and every other one reaches its session as a plain delivery.
  */
-async function settleHeldReplies(projectRoot: string, location: string, { note = null, env = process.env, readOptions = null }: { note?: string | null; env?: NodeJS.ProcessEnv; readOptions?: any }) {
-  const held = await heldDeliveries(projectRoot, location, note).catch(() => []);
-  if (!held.length) return false;
-  const gates = new Map<string, any>();
-  const answered = [];
-  const machine = await thisMachine(env).catch(() => null);
-  let sent = false;
-  for (const item of held) {
-    if (!gates.has(item.gate)) gates.set(item.gate, await heldGate(projectRoot, item.gate).catch(() => null));
-    const gate = gates.get(item.gate);
-    if (!gate || gate.status === "pending") continue;
-    if (gate.status === "answered") answered.push(item);
-    else if (machine && item.sentBy === machine.id) sent = (await sendHeldOn(projectRoot, location, item, env, readOptions).catch(() => false)) || sent;
+async function sendWithdrawnHeld(projectRoot: string, location: string, gates: Set<string>, env: NodeJS.ProcessEnv) {
+  const found = locationArtifact(location);
+  if (!found) return;
+  for (const item of await heldDeliveries(projectRoot, location).catch(() => [])) {
+    if (!gates.has(item.gate) || !(await heldHere(deliveryTargetOf(found.scope, location, item), env).catch(() => false))) continue;
+    await sendHeldOn(projectRoot, location, item, env, null).catch(() => false);
   }
-  await deliverWithAnswer(projectRoot, location, answered).catch(() => {});
-  return sent;
 }
 
 // Sends one held reply on the target its session's entry presets without a gate, once: the delivery's continuations run one after another, and one that finds it no longer held sends nothing.
@@ -2694,17 +2687,19 @@ export async function applyAction(request: { projectRoot: string; target: string
     return workspaceAccess.run(workspace, () => applyAction(rest));
   }
   const parsed = parseTarget(request.target);
-  // An answer or withdrawal of a gate settles the replies held for it on its documents, which it reads before the gate changes: an answer carried them, and a withdrawal sends each on.
-  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && (request.action === "gate.answer" || request.action === "gate.withdraw")) {
-    const documents = await heldGate(request.projectRoot, parsed.reference).then((gate) => gate.documents, () => [] as string[]);
-    const result = request.action === "gate.answer" ? await serializeContinuation(request.projectRoot, gateKey(parsed) as any, () => applyActionNow(request)) : await applyActionNow(request);
-    for (const location of documents) await settleHeldReplies(request.projectRoot, location, { env: request.env ?? process.env }).catch(() => false);
+  // A withdrawal pressed here sends on the replies that this computer's person held for the gate's answer, on its documents, which it reads before the gate changes;
+  // a gate that closes any other way starts nothing, and its held replies reach their sessions as plain deliveries.
+  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && request.action === "gate.withdraw") {
+    const gate = await heldGate(request.projectRoot, parsed.reference).catch(() => null);
+    const result = await applyActionNow(request);
+    const gates = new Set([parsed.reference, ...(gate ? [gate.target] : [])]);
+    for (const location of gate?.documents ?? []) await sendWithdrawnHeld(request.projectRoot, location, gates, request.env ?? process.env);
     return result;
   }
   // An answer and a continuation of one gate run one after another on this computer, each reading the gate after the one before it,
   // so a second press, also from another checkout that shares the gate's records, never continues the same answer twice or writes
   // its refusal over the first's started continuation.
-  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && request.action === "gate.continue") {
+  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && (request.action === "gate.answer" || request.action === "gate.continue")) {
     return serializeContinuation(request.projectRoot, gateKey(parsed) as any, () => applyActionNow(request));
   }
   // A delivery's continuations run one after another in the same way, so a second press reads the delivery that the first left.

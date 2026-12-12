@@ -70,7 +70,7 @@ import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
-import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries } from "./workflow/note-deliveries.mjs";
+import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries, withAnswerReader } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
 import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
@@ -1615,7 +1615,8 @@ input.on("line", async (line) => {
         // A claim records the session's main agent model only when the call is positively that agent's.
         const role = await callAgentRole(meta).catch(() => "unknown");
         const facts = await callFacts(meta);
-        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id))))))));
+        // The call reads gates' answers as its session, so a reply held for an answer reaches it only when the reply names this session.
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", () => withAnswerReader(claimHolder(), async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id)))))))));
       }))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...(value?.isError ? { isError: true } : {}) });
       // Notes delivered to the session are recorded delivered right before the result that carries them is written, once nothing but the write is left,

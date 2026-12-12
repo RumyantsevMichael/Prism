@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -200,7 +201,7 @@ const authorOf = (author: any) => author?.type === "agent" ? { type: "agent", na
  * and each mention of a work item that the session claims on an open note, as { key, folder, location, note, reply, to, reached, shown },
  * with shown the delivered note as a result carries it, without the artifact's path, which the caller adds.
  */
-async function waitingFor(base: string, session: string, items: Set<string>) {
+async function waitingFor(base: string, session: string, items: Set<string>, gateWaits: (gate: string) => Promise<boolean> = async () => true) {
   const found = [];
   const workItemOf = sessionWorkItems(base);
   for (const { location, note, folder } of await noteFolders(base)) {
@@ -213,8 +214,9 @@ async function waitingFor(base: string, session: string, items: Set<string>) {
         && goesToParts(thread.routes.get(key)?.goesTo)?.kind === "new-session" && items.has((await workItemOf(thread.first.author, to.id)) ?? "");
       // A teammate's reply that this computer only recorded waits for the person whose session it is, who continues it with Continue.
       const onlyRecorded = to.kind === "session" && change.state === "pending" && change.reason === TEAMMATE_REPLY;
-      // A reply held for the answer of a gate reaches the session with that answer, never on its own, until Send now or the gate's closing sends it on.
-      const held = to.kind === "session" && change.state === "pending" && withAnswerGate(thread.routes.get(key)?.goesTo) !== null;
+      // A reply held for the answer of a gate waits only while that gate does: once the gate is answered, closed, withdrawn, resolved, or gone, it is a plain delivery to its session.
+      const heldFor = to.kind === "session" && change.state === "pending" ? withAnswerGate(thread.routes.get(key)?.goesTo) : null;
+      const held = heldFor !== null && await gateWaits(heldFor);
       const mine = to.kind === "session" ? !onlyRecorded && !held && ((to.id === session && change.state !== "delivered") || forNewSession) : items.has(to.id) && thread.open;
       if (!mine) continue;
       const reply = change.reply === null ? null : thread.replies.get(change.reply) ?? null;
@@ -263,13 +265,14 @@ const HOLD_MAX_MS = 120000;
  * delivered lists the held notes as a result carries them: { artifact: { path, location, scope }, note, reply, sentFor, author, at, text, noteText? }.
  * A project without a record store, or a session without a holder, has none.
  */
-export async function holdDeliveries({ projectRoot, session, items = [], how, directory = deliveryDirectory(), select = (list: any[]) => list }: { projectRoot: string; session: string | null; items?: string[]; how: string; directory?: string; select?: (list: any[]) => any[] }) {
+export async function holdDeliveries({ projectRoot, session, items = [], how, directory = deliveryDirectory(), select = (list: any[]) => list, keepAnswered = false }: { projectRoot: string; session: string | null; items?: string[]; how: string; directory?: string; select?: (list: any[]) => any[]; keepAnswered?: boolean }) {
   const none = { delivered: [] as any[], commit: async () => {}, release: () => {} };
   if (!session) return none;
   const store = await recordStoreOf(projectRoot).catch(() => null);
   if (!store?.external) return none;
   const wanted = new Set(items);
-  if (!(await waitingFor(store.base, session, wanted)).length) return none;
+  const gateWaits = heldGateWaits(projectRoot, keepAnswered);
+  if (!(await waitingFor(store.base, session, wanted, gateWaits)).length) return none;
   await prepareDirectory(directory);
   const file = recordFile(directory, session, projectRoot);
   let settle!: (final: boolean) => void;
@@ -280,7 +283,7 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
     const shown = await readShown(file);
     const seen = new Set(shown);
     // Read again under the lock, so a delivery another process of the session took meanwhile is not shown twice.
-    const waiting = (await waitingFor(store.base, session, wanted)).filter((item) => !seen.has(item.key));
+    const waiting = (await waitingFor(store.base, session, wanted, gateWaits)).filter((item) => !seen.has(item.key));
     const { artifactAtLocation } = await import("./store-artifacts.mjs");
     const named = [];
     for (const item of waiting) {
@@ -318,6 +321,20 @@ export async function holdDeliveries({ projectRoot, session, items = [], how, di
     delivered,
     commit: async () => { settle(true); await held.catch(() => {}); },
     release: () => settle(false)
+  };
+}
+
+/**
+ * Whether the gate that a held reply waits for still waits, read once per gate: a pending gate does, and an answered one too for keepAnswered, such as a gate wait's,
+ * which ends on the answer that carries the reply rather than on the reply. A gate that is gone counts as not waiting, and one that cannot be read as waiting, so a read error shows nothing early.
+ */
+function heldGateWaits(projectRoot: string, keepAnswered: boolean) {
+  const read = new Map<string, Promise<boolean>>();
+  return (gate: string) => {
+    if (!read.has(gate)) {
+      read.set(gate, import("./store-artifacts.mjs").then(({ heldGate }) => heldGate(projectRoot, gate)).then((found: any) => found.status === "pending" || (keepAnswered && found.status === "answered"), () => true));
+    }
+    return read.get(gate)!;
   };
 }
 
@@ -542,4 +559,52 @@ export async function deliverWithAnswer(projectRoot: string, location: string, i
     for (const item of items) byNote.set(item.note, [...(byNote.get(item.note) ?? []), { kind: "delivery", reply: item.reply, to: { kind: "session", id: item.session }, state: "delivered", reason: WITH_ANSWER }]);
     for (const [note, values] of byNote) await addDeliveryChanges(store, path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note), values).catch(() => []);
   }).catch((error) => { if (!(error instanceof StoreFormatError)) throw error; });
+}
+
+// ---- The session that reads a gate's answer ----
+
+const answerReading = new AsyncLocalStorage<string | null>();
+
+/**
+ * Runs a read of gates' answers as the session whose holder id is reader: a held reply reaches that reader with an answer only when the reply names the reader's own session.
+ * A read with no reader, such as the review app's, carries the notes for the page and settles nothing.
+ */
+export function withAnswerReader<T>(reader: string | null, action: () => T): T {
+  return answerReading.run(reader, action);
+}
+
+/** The holder id of the session that reads gates' answers in this call, or null. */
+export const answerReader = () => answerReading.getStore() ?? null;
+
+// ---- The replies that this computer's person held ----
+
+// Which held replies this computer's person sent is kept in this computer's private review app folder, never read from the store's route, which any computer that shares the store can write,
+// so a withdrawal pressed here continues only replies held here. The newest are kept last, at most HELD_HERE_KEPT.
+const HELD_HERE_FILE = "held-replies.json";
+const HELD_HERE_KEPT = 2000;
+const heldHereFile = (env: NodeJS.ProcessEnv) => path.join(reviewAppDirectory(env), HELD_HERE_FILE);
+
+async function readHeldHere(file: string): Promise<string[]> {
+  try {
+    const value = parseStoreJson(await readFile(file, "utf8"));
+    return Array.isArray(value?.held) ? value.held.filter((item: any) => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Records that this computer's person held the deliveries that these note-delivery targets name. */
+export async function rememberHeldHere(targets: string[], env: NodeJS.ProcessEnv = process.env) {
+  if (!targets.length) return;
+  const file = heldHereFile(env);
+  await prepareDirectory(path.dirname(file));
+  await withFileLock(file, async () => {
+    const kept = (await readHeldHere(file)).filter((item) => !targets.includes(item));
+    await writeAtomically(file, `${JSON.stringify({ held: [...kept, ...targets].slice(-HELD_HERE_KEPT) })}\n`, { mode: 0o600 });
+  });
+}
+
+/** Whether this computer's person held the delivery that a note-delivery target names. */
+export async function heldHere(target: string, env: NodeJS.ProcessEnv = process.env) {
+  return (await readHeldHere(heldHereFile(env))).includes(target);
 }

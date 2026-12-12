@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { answerText, changedText, HOOK_WAIT_MINUTES, waitForUserGates, withdrawnText } from "../server/workflow/gate-wait.mjs";
 import { NOTICE_FOLDER } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { withAnswerReader } from "../server/workflow/note-deliveries.mjs";
 import { takeWaitRequest } from "../server/workflow/gate-wait-requests.mjs";
 import { MAIN_AGENT, threadAgent } from "../server/workflow/call-agent.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
@@ -42,7 +43,8 @@ export async function waitForGateAnswers({ input = process.stdin, directory, pol
   try {
     // An artifact wait reads the artifact's approval gates and takes no notices, which an initiative records.
     const source = typeof request.artifact === "string" ? { artifact: request.artifact, scope: request.scope, ...(directory ? { deliveredDirectory: directory } : {}) } : { initiative: request.initiative, notices, watchChanges: request.coordinates === true, ...(Array.isArray(request.knownEntries) ? { knownEntries: request.knownEntries } : {}) };
-    result = await waitForUserGates({ projectRoot: request.projectRoot, ...source, gateIds: request.gateIds, maxWaitMinutes, ...(pollMs ? { pollMs } : {}), ...(settleMs === undefined ? {} : { settleMs }) });
+    // The hook reads the answers as the session it waits for, so a reply held for an answer reaches it only when the reply names that session.
+    result = await withAnswerReader(session, () => waitForUserGates({ projectRoot: request.projectRoot, ...source, gateIds: request.gateIds, maxWaitMinutes, ...(pollMs ? { pollMs } : {}), ...(settleMs === undefined ? {} : { settleMs }) }));
   } catch {
     return null;
   }
