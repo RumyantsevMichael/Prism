@@ -452,6 +452,7 @@
 
 .note-reply > .note-text,
 .note-reply > .note-earlier-texts,
+.note-reply > .note-statuses,
 .note-reply-actions,
 .note-answer > p {
   margin-inline-start: calc(var(--prism-avatar-size) + var(--prism-space-2));
@@ -555,8 +556,17 @@
   font-size: var(--prism-font-size-xs);
 }
 
+/* What became of a reply or note sent to agent sessions: one status line for each session. */
+.note-statuses {
+  display: grid;
+  gap: var(--prism-space-1);
+  min-width: 0;
+}
+
+/* A composer's Goes to lines, one for each agent session it reaches, stacked. */
 .note-goes-to-slot {
-  display: flex;
+  display: grid;
+  gap: var(--prism-space-1);
   min-width: 0;
 }
 

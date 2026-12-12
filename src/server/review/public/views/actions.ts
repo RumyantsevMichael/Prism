@@ -456,6 +456,30 @@ export function shownActionEntries() {
   return entries;
 }
 
+/**
+ * Applies one action of a target in one press, such as a note's Reply or a reply's Send now from its status line: it lists the target, applies the action against the listed revision,
+ * and once more against the current one when the record changed in between. It resolves to { ok: true, json } once applied, or { ok: false, message } with why not,
+ * where refusal(result) words a refused apply and missing says why a target that lists no such action takes none.
+ */
+export async function applyListedAction(api: any, { target, action, input = {}, refusal, missing = "This takes no such change here." }: { target: string; action: string; input?: any; refusal: (result: any) => string; missing?: string }) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let listing: any;
+    try {
+      listing = await api.list(target);
+    } catch (error: any) {
+      return { ok: false, message: error?.message ?? "The actions could not be read." };
+    }
+    const entry = listing?.actions?.find((candidate: any) => candidate.id === action);
+    if (!entry) return { ok: false, message: listing?.writable === false ? "This tab can only read. Open the review page from your agent's session to change notes." : missing };
+    if (entry.available === false) return { ok: false, message: entry.reason ?? "This change is not available." };
+    const result = await api.apply({ action, target, input, revision: entry.revision ?? null });
+    if (result.status === 200) return { ok: true, json: result.json };
+    if (result.status === 409 && attempt === 0) continue;
+    return { ok: false, message: refusal(result) };
+  }
+  return { ok: false, message: "It changed while this was sent. Try again." };
+}
+
 // The last listing of each target, per API, so a list drawn again when its page refreshes starts from what it showed rather than from Loading, and the page does not jump while the listing is read again.
 const lastListings = new WeakMap();
 
