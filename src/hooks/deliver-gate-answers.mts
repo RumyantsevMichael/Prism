@@ -10,8 +10,9 @@ import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { resolutionsOf, resolvedByLine } from "../server/workflow/gate-resolutions.mjs";
-import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
+import { deliveredText, deliveryDirectory, HOW, takeDeliveries, withAnswerReader } from "../server/workflow/note-deliveries.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
+import { answerNoteLine, CONTEXT_NOTES_HEADING, HELD_NOTES_HEADING } from "../server/workflow/gate-wait.mjs";
 
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
@@ -146,11 +147,11 @@ function render(heading: string, sections: any, limit: number, more: any) {
 // The context stays within the bound by shortening question text only, so every gate line it lists keeps its id and its whole answer.
 // When even short questions do not fit, the last gates are left out, with their section once it has none left, and a closing line says more are open.
 // The first gate always stays, so a gate whose answer alone fills the bound still reaches the agent.
-function bounded(heading: string, sections: any) {
+function bounded(heading: string, sections: any, max = MAX_CONTEXT_CHARACTERS) {
   let shown = sections.filter((section: any) => section.gates.length);
   const count = () => shown.reduce((total: any, section: any) => total + section.gates.length, 0);
   const longest = Math.max(0, ...shown.flatMap((section: any) => section.gates.map((gate: any) => gate.item.gate.question.length)));
-  const fits = (limit: number, more: any) => render(heading, shown, limit, more).length <= MAX_CONTEXT_CHARACTERS;
+  const fits = (limit: number, more: any) => render(heading, shown, limit, more).length <= max;
   const shortest = Math.min(longest, MIN_QUESTION_CHARACTERS);
   let more = false;
   while (!fits(shortest, more) && count() > 1) {
@@ -214,14 +215,30 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
   const approved = approvals.items.filter(({ gate }: { gate: any }) => gate.answer);
   let text = "";
   if (gates.length || approved.length) {
-    const answers = bounded("The user answered these Prism user gates in the review browser.", [
+    const heading = "The user answered these Prism user gates in the review browser.";
+    const sections = [
       userSection(`Treat each answer as the user's reply to that question and act on it. ${TAKEN_HOOK_NOTE}`, gates, (gateAnswer as any)),
       approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
-    ]);
+    ];
+    // What people wrote on each answered gate's documents while it waited goes with its answer, read as this session, as many notes as the bound leaves room for.
+    // A line that counts the notes left out always stays, so when the answers leave no room for it they are bounded again with that line's room kept.
+    let answers = bounded(heading, sections);
+    let lines = await withAnswerReader(session, () => answerNoteLines(projectRoot, carriedOf(gates, approved, answers))).catch(() => [] as NoteLine[]);
+    if (lines.length && answers.text.length + 1 + notesLeftOut(lines.length).length > MAX_CONTEXT_CHARACTERS) {
+      answers = bounded(heading, sections, MAX_CONTEXT_CHARACTERS - notesLeftOut(lines.length).length - 1);
+      const kept = new Set(answers.shown.map((item: any) => item.gate.id));
+      lines = lines.filter((line) => kept.has(line.gate));
+    }
     // Each answer the context lists reaches the session here, so the hook takes it; one the bound left out waits for a later prompt.
     await takeListed(projectRoot, environment, hookInput, gates.filter((item: any) => shown(answers, item)), approved.filter((item: any) => shown(answers, item)));
     await approvals.receive(approved.filter((item: any) => shown(answers, item)));
     text = answers.text;
+    const room = MAX_CONTEXT_CHARACTERS - text.length - 1;
+    const notes = answerNotesText(lines, room);
+    if (notes) text = `${text}\n${notes}`;
+    // Only the held replies that the context shows go with their answer now; the rest stay pending for a later prompt or read.
+    const { settleHeldNotes } = await import("../server/workflow/artifact-notes.mjs");
+    await settleHeldNotes(keptNoteLines(lines, room).map((line) => line.item)).catch(() => {});
   } else {
     await approvals.receive([]);
   }
@@ -232,6 +249,54 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
 }
 
 const shown = (answers: { shown: any[] }, item: any) => answers.shown.includes(item);
+
+type NoteLine = { gate: string; held: boolean; line: string; item?: any };
+
+// The answered gates that the hook shows, with the target and documents of each, whose answers carry their notes.
+const carriedOf = (gates: any[], approved: any[], answers: { shown: any[] }) => [
+  ...gates.filter((item: any) => shown(answers, item)).map(({ initiative, gate }: any) => ({ gate, target: `gate:${initiative}/${gate.id}`, documents: Array.isArray(gate.artifacts) ? gate.artifacts : [] })),
+  ...approved.filter((item: any) => shown(answers, item)).map(({ artifact, gate }: any) => ({ gate, target: `approval:${gate.id}`, documents: [artifact.path] }))
+];
+
+export const notesLeftOut = (count: number) => `… ${count} more ${count === 1 ? "note" : "notes"} on the answered gates' documents left out; read them with get_coordination_state, or with get_artifact for an approval gate's document.`;
+
+// The notes that the answered gates carry to this session, one line each and named by its gate: the replies held for an answer, addressed to this session, and the other notes as context.
+async function answerNoteLines(projectRoot: string, carried: { gate: any; target: string; documents: string[] }[]): Promise<NoteLine[]> {
+  const { answerNotes } = await import("../server/workflow/store-artifacts.mjs");
+  const lines: NoteLine[] = [];
+  for (const { gate, target, documents } of carried) {
+    const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer?.answeredAt ?? null, documents: documents.filter((item) => typeof item === "string"), settle: false });
+    for (const note of notes) lines.push({ gate: gate.id, held: note.held === true, line: answerNoteLine(note).replace(/^- /, `- With gate ${gate.id}: `), item: note });
+  }
+  return lines;
+}
+
+// The held replies first under their heading, then the context notes under theirs, cut to the room left, with a line that counts the rest, which always stays; "" when the answers carry none.
+export function answerNotesText(lines: NoteLine[], room: number) {
+  if (!lines.length) return "";
+  const kept = keptNoteLines(lines, room);
+  return renderNoteLines(kept, lines.length - kept.length);
+}
+
+// The note lines that fit the room, held replies first, with the count line of the rest kept in it.
+function keptNoteLines(lines: NoteLine[], room: number) {
+  const ordered = [...lines.filter((line) => line.held), ...lines.filter((line) => !line.held)];
+  const kept: NoteLine[] = [];
+  for (const [index, line] of ordered.entries()) {
+    if (renderNoteLines([...kept, line], ordered.length - index - 1).length > room) break;
+    kept.push(line);
+  }
+  return kept;
+}
+
+function renderNoteLines(list: NoteLine[], left: number) {
+  const held = list.filter((line) => line.held), context = list.filter((line) => !line.held);
+  return [
+    ...(held.length ? [HELD_NOTES_HEADING, ...held.map((line) => line.line)] : []),
+    ...(context.length ? [CONTEXT_NOTES_HEADING, ...context.map((line) => line.line)] : []),
+    ...(left ? [notesLeftOut(left)] : [])
+  ].join("\n");
+}
 
 // What the context says of an initiative's answered gates that the hook takes.
 const TAKEN_HOOK_NOTE = "Prism closed each of these gates as it gave you the answer, so none needs a resolve operation.";

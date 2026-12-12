@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { addComment, aheadOfClock, appliedComment, appliedComments, commentFolderOf, listComments, movedComment, storedAuthor, storedTime } from "./artifact-comments.mjs";
 import { artifactIndex, markArtifactIndexStale } from "./artifact-index.mjs";
-import { answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange } from "./artifact-notes.mjs";
+import { answerNotesOn, answerQuestionGate, applyNoteOperations, historyText, lastAnsweredQuestion, listNotes, noteChangeId, questionGatesOf, noteOf, notesMentioning, personNoteChanges, personNotesSince, MENTION_ID_MAX, MENTION_TOKENS_MAX, MENTIONS_MAX, movedNoteFile, movedNotePath, noteFilesOf, storedChange } from "./artifact-notes.mjs";
 import { writeAtomically } from "./artifact-store.mjs";
 import { implementationText, inspectArtifact } from "./artifact-formats.mjs";
 import { assertInput } from "./artifact-schema.mjs";
@@ -112,7 +112,7 @@ const SCOPE_TEXT = "scope is \"workspace\", \"repository\" for this checkout's r
 export const ARTIFACT_TOOLS = Object.freeze([
   {
     name: "get_artifact",
-    description: `In a project whose .prism/workflow.md names a record store, read a descriptive artifact the store holds: a requirement, an ADR, a plan file such as slice.md, the glossary, or the roadmap view. Address it by the project-relative path that the configured Requirements, ADRs, Plans, Glossary, and Roadmap paths give it; feature files, the user guide, tests, and code stay in the checkout and are refused with not_an_artifact. Every name below a configured folder, and the configured Glossary and Roadmap file names, must begin with an ASCII letter or digit, hold only ASCII letters, digits, ".", "_", and "-", not end in "." or ".lock", and be no Windows device name such as con, aux, nul, com1, or lpt1 before its first "."; any other is refused with artifact_name_invalid, data.invalidName holding the first such name, and listings leave such files out. A file read returns path, scope, kind, version (sha256 of its bytes, which update_artifact takes as expectedVersion), bytes, totalLines, offset, content, and nextOffset: content is whole lines from offset (1-based) up to limit lines (default 2000) and 64 KiB, at least one line, so read again from nextOffset until it is null. A requirement or ADR also returns status, its recorded status, which only a person's answer at a gate changes, and statusMismatch with written, recorded, and a message when its Status: line says otherwise; every file returns acceptedVersion and changedSinceAccepted against the bytes a person last accepted, acceptedFrom { migration, at } when a format migration run recorded that version as it migrated a decided artifact, approval once one is recorded, latestAnswer with the gate, status, choice (approve or request-changes), note, answeredAt, by, and entry (the id of the review app's history entry that applied it) of the person's latest answer at an approval gate, so requested changes reach an agent that no longer waits, with resolution, how that gate ended in the form get_coordination_state gives its gates' resolutions, recorded beside the gate in the store or, for an answer given before Prism recorded resolutions, read from the status record with recorded false, and accepted true reads those accepted bytes. Every file read also returns comments, the people's comments on the file from the review browser, oldest first and including those a store sync brought from other machines, each with id, version (the version it was made on), line, text, author (name and host), at, and entry (the id of the review app's history entry that applied it), at most 20 in one read, with totalComments, the number of all of them, and nextCommentOffset, the 1-based position of the first one left out, or null; read the rest with commentOffset (1-based, default 1) set to nextCommentOffset until it is null. The comments move with the file to another scope and are removed with it. Every file read also returns blocks, in index order each whole block of the version it returns that overlaps its returned lines, also one that starts before or ends after them, numbered as in the whole version, with text and shown null for a block whose text holds more than 64 KiB, and notes, the notes people and agents wrote at those blocks or at words within one, at most 20 from noteOffset (1-based, default 1), with totalNotes and nextNoteOffset, as update_notes describes them; read and reply to a document's notes before you change it. Every read also returns location, the artifact's place below artifacts/ in the store. A read of a Markdown file also returns links, each relative link on the returned lines with its line and href, resolved as the review browser resolves it: { location, scope, path } of the store artifact it names, scope being its scope label, so read it by that location rather than by a path worked out from where the artifact sits; { file, repository } of a file outside the store, with exists, whether this checkout holds it, when this checkout is of that repository; or location null with reason not_found, or ambiguous with candidates, the locations of every artifact it could name. A read of a plan file that its folder's slice.md declares in its ## Views section also returns view: { kind, question, clauses, contract, note }, where clauses are the contract clause numbers the view cites, contract is the path of the nearest slice.md with a Contract in its folder or a folder above it inside the Plans folder, and note says that where the view and the contract differ, the contract decides; any other file has no view. Without path, or with a folder, it lists the artifacts of every scope the store holds below it: the workspace scope, each repository's scope, and each component scope, also those of other repositories, each with path, location, scope, kind, version, bytes, and status for a requirement or ADR, sorted by path and then scope label, at most 2000 with truncated true when more exist, and indexedAt, the time of the index the listing answers from, which Prism refreshes at the first read after an artifact write or a store sync that changed files, made by any Prism process on this machine; a file added, changed, or removed by hand in the store's folder shows after the next store sync that changes it or a restart. An entry's path is where this checkout's configured folder of its kind puts it, or null when this checkout configures no path for its kind, and entries without a path list last; read one of those by location. label names one scope by the label listings report, such as workspace, a repository's name, or <repository>/<component>, and with path reads that scope's artifact; an unknown label is refused with scope_unknown and data.scopes listing the labels the store holds, and label with scope or component is refused with scope_invalid. location, a listing entry's location, reads the artifact there in place of path, and with path, label, scope, or component is refused with scope_invalid. A path that more than one scope holds is refused with artifact_ambiguous, data.scopes listing every holding scope's label, until label picks one; scope and component still name only this checkout's own scopes: ${SCOPE_TEXT}. Refusals: artifact_not_found, artifact_not_text, scope_invalid, component_unknown, store_not_configured when the project has no store, and the store's own refusal, such as store_unavailable or a repository name refusal, when it cannot be used. Reads never change a checkout file. In the session of a format migration run, whose Prism server serves only that run, get_artifact reads only an artifact of the run's set or a file of the set's type under that type's configured path, by its extension and name rules, reads such a checkout file, also without a store, as { path, scope: null, content, version }, and refuses every other path, every dot-file, and everything in a dot-folder, such as .env, .prism, or .git/config, with migration_scope.`,
+    description: `In a project whose .prism/workflow.md names a record store, read a descriptive artifact the store holds: a requirement, an ADR, a plan file such as slice.md, the glossary, or the roadmap view. Address it by the project-relative path that the configured Requirements, ADRs, Plans, Glossary, and Roadmap paths give it; feature files, the user guide, tests, and code stay in the checkout and are refused with not_an_artifact. Every name below a configured folder, and the configured Glossary and Roadmap file names, must begin with an ASCII letter or digit, hold only ASCII letters, digits, ".", "_", and "-", not end in "." or ".lock", and be no Windows device name such as con, aux, nul, com1, or lpt1 before its first "."; any other is refused with artifact_name_invalid, data.invalidName holding the first such name, and listings leave such files out. A file read returns path, scope, kind, version (sha256 of its bytes, which update_artifact takes as expectedVersion), bytes, totalLines, offset, content, and nextOffset: content is whole lines from offset (1-based) up to limit lines (default 2000) and 64 KiB, at least one line, so read again from nextOffset until it is null. A requirement or ADR also returns status, its recorded status, which only a person's answer at a gate changes, and statusMismatch with written, recorded, and a message when its Status: line says otherwise; every file returns acceptedVersion and changedSinceAccepted against the bytes a person last accepted, acceptedFrom { migration, at } when a format migration run recorded that version as it migrated a decided artifact, approval once one is recorded, latestAnswer with the gate, status, choice (approve or request-changes), note, answeredAt, by, entry (the id of the review app's history entry that applied it), and notes when people wrote any (what people wrote on the file while the gate waited, oldest first as { note, reply, text, author, at, held, given }, held true for a reply that waited for this answer and given true when that reply already reached the session with the answer, so it is not to be acted on again) of the person's latest answer at an approval gate, so requested changes reach an agent that no longer waits, with resolution, how that gate ended in the form get_coordination_state gives its gates' resolutions, recorded beside the gate in the store or, for an answer given before Prism recorded resolutions, read from the status record with recorded false, and accepted true reads those accepted bytes. Every file read also returns comments, the people's comments on the file from the review browser, oldest first and including those a store sync brought from other machines, each with id, version (the version it was made on), line, text, author (name and host), at, and entry (the id of the review app's history entry that applied it), at most 20 in one read, with totalComments, the number of all of them, and nextCommentOffset, the 1-based position of the first one left out, or null; read the rest with commentOffset (1-based, default 1) set to nextCommentOffset until it is null. The comments move with the file to another scope and are removed with it. Every file read also returns blocks, in index order each whole block of the version it returns that overlaps its returned lines, also one that starts before or ends after them, numbered as in the whole version, with text and shown null for a block whose text holds more than 64 KiB, and notes, the notes people and agents wrote at those blocks or at words within one, at most 20 from noteOffset (1-based, default 1), with totalNotes and nextNoteOffset, as update_notes describes them; read and reply to a document's notes before you change it. Every read also returns location, the artifact's place below artifacts/ in the store. A read of a Markdown file also returns links, each relative link on the returned lines with its line and href, resolved as the review browser resolves it: { location, scope, path } of the store artifact it names, scope being its scope label, so read it by that location rather than by a path worked out from where the artifact sits; { file, repository } of a file outside the store, with exists, whether this checkout holds it, when this checkout is of that repository; or location null with reason not_found, or ambiguous with candidates, the locations of every artifact it could name. A read of a plan file that its folder's slice.md declares in its ## Views section also returns view: { kind, question, clauses, contract, note }, where clauses are the contract clause numbers the view cites, contract is the path of the nearest slice.md with a Contract in its folder or a folder above it inside the Plans folder, and note says that where the view and the contract differ, the contract decides; any other file has no view. Without path, or with a folder, it lists the artifacts of every scope the store holds below it: the workspace scope, each repository's scope, and each component scope, also those of other repositories, each with path, location, scope, kind, version, bytes, and status for a requirement or ADR, sorted by path and then scope label, at most 2000 with truncated true when more exist, and indexedAt, the time of the index the listing answers from, which Prism refreshes at the first read after an artifact write or a store sync that changed files, made by any Prism process on this machine; a file added, changed, or removed by hand in the store's folder shows after the next store sync that changes it or a restart. An entry's path is where this checkout's configured folder of its kind puts it, or null when this checkout configures no path for its kind, and entries without a path list last; read one of those by location. label names one scope by the label listings report, such as workspace, a repository's name, or <repository>/<component>, and with path reads that scope's artifact; an unknown label is refused with scope_unknown and data.scopes listing the labels the store holds, and label with scope or component is refused with scope_invalid. location, a listing entry's location, reads the artifact there in place of path, and with path, label, scope, or component is refused with scope_invalid. A path that more than one scope holds is refused with artifact_ambiguous, data.scopes listing every holding scope's label, until label picks one; scope and component still name only this checkout's own scopes: ${SCOPE_TEXT}. Refusals: artifact_not_found, artifact_not_text, scope_invalid, component_unknown, store_not_configured when the project has no store, and the store's own refusal, such as store_unavailable or a repository name refusal, when it cannot be used. Reads never change a checkout file. In the session of a format migration run, whose Prism server serves only that run, get_artifact reads only an artifact of the run's set or a file of the set's type under that type's configured path, by its extension and name rules, reads such a checkout file, also without a store, as { path, scope: null, content, version }, and refuses every other path, every dot-file, and everything in a dot-folder, such as .env, .prism, or .git/config, with migration_scope.`,
     inputSchema: GET_ARTIFACT_SCHEMA,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
@@ -618,6 +618,13 @@ async function readResult(seen: any, input: any, { file, name, scope, address, r
   // The links of the page's lines come resolved, so a reader follows each by the location it names rather than working out a path from where the artifact sits.
   const last = read.nextOffset === null ? read.totalLines : read.nextOffset - 1;
   const links = name.toLowerCase().endsWith(".md") ? (await artifactLinks(seen, scope, location, content)).filter((link) => link.line >= offset && link.line <= last) : null;
+  // The latest approval answer carries what people wrote on the artifact while its gate waited, and the replies held for it, when they wrote any.
+  if (fields.latestAnswer) {
+    const answered = latestAnsweredGate(status);
+    const artifact = { name, content: decode(current, name), version: record.version };
+    const notes = await answerNotesOn(seen, scope, address, artifact, { since: answered?.askedAt ?? null, until: fields.latestAnswer.answeredAt, target: `approval:${fields.latestAnswer.gate}` }).catch(() => []);
+    if (notes.length) fields.latestAnswer = { ...fields.latestAnswer, notes };
+  }
   return {
     path: file, location, scope, kind: address.kind, version: artifactVersion(bytes), bytes: bytes.length, totalLines: read.totalLines, offset, content: read.content, nextOffset: read.nextOffset,
     ...fields, ...(mismatch ? { statusMismatch: mismatch } : {}), ...(input.accepted ? { accepted: true } : {}),
@@ -1924,7 +1931,7 @@ export async function updateNotes(input: any, { author, itemExists }: { author: 
       // The session that wrote is recorded as the asker of its notes, so the review app that a person's reply to it reaches can tell how to continue it.
       if (author?.type === "agent") {
         const { recordNoteSession } = await import("./note-deliveries.mjs");
-        await recordNoteSession(input.projectRoot, author.session);
+        await recordNoteSession(input.projectRoot, author.session, { workItem: typeof author.workItem === "string" ? author.workItem : null });
       }
       // Each question's gate records the calling session as its asker, as every gate does, under the note-gate target that its answer and continuations name.
       const asked = applied.results.filter((result: any) => typeof result.gate === "string");
@@ -2038,11 +2045,125 @@ export async function artifactQuestionGates(projectRoot: string, file: string, s
       const location = artifactLocation(entry.scope, address);
       for (const { gate } of await questionGatesOf(seen, entry.scope, address)) {
         const { answer, withdrawn, ...rest } = gate;
-        gates.push({ ...rest, target: noteGateTarget(entry.scope, location, gate.id), ...(answer ? { answer } : {}), ...(withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {}) });
+        gates.push({ ...rest, target: noteGateTarget(entry.scope, location, gate.id), ...(answer ? { answer } : {}), ...(withdrawn ? { withdrawn: { at: withdrawn.at, by: { name: withdrawn.by.name } } } : {}), [GATE_TARGET]: noteGateTarget(entry.scope, location, gate.id) });
       }
     }
     return gates;
   });
+}
+
+/** The key under which a question gate that a wait reads carries its note-gate target, which JSON never writes. */
+export const GATE_TARGET = Symbol("prism.gateTarget");
+
+// ---- Gates that replies are held for ----
+
+/**
+ * The gate that a held reply waits for, by the target that its Goes to names: note-gate:<scope>:<location>#<gate>, approval:<gate>, or gate:<initiative>/<gate>,
+ * as { target, question, askedAt, status, answeredAt, documents, asker }, with status pending, answered, or closed for a gate withdrawn, resolved, replaced, or gone,
+ * documents the locations below artifacts/ of the store artifacts it names, and asker the holder id of the session that asked it, or null when no record names one.
+ * A read that fails throws, so a caller never takes a gate it could not read for a closed one.
+ */
+export async function heldGate(projectRoot: string, target: string) {
+  const closed = { target, question: null as string | null, askedAt: null as string | null, status: "closed", answeredAt: null as string | null, answer: null as string | null, documents: [] as string[], asker: null as string | null };
+  const question = /^note-gate:([^:]+):(.+)#(gate-[0-9a-f]{16})$/.exec(target);
+  if (question) {
+    const found = await storeQuestionTarget(projectRoot, question[1], question[2], question[3]);
+    if (!found) return closed;
+    const status = found.gate.status === "pending" || found.gate.status === "answered" ? found.gate.status : "closed";
+    return { target, question: found.gate.question, askedAt: found.gate.askedAt, status, answeredAt: found.gate.answer?.answeredAt ?? null, answer: answerLabel(found.gate), documents: [found.location], asker: found.author?.type === "agent" ? found.author.session : null };
+  }
+  const { readGateAsker } = await import("./gate-askers.mjs");
+  const approval = /^approval:(approval-[0-9a-f]{8,32})$/.exec(target);
+  if (approval) {
+    const [found] = await approvalGatesWithIds(projectRoot, [approval[1]]);
+    if (!found) return closed;
+    const seen = await seenScopes(projectRoot);
+    const address = artifactAddress(seen.kinds, found.artifact.path);
+    const asker = (await readGateAsker(projectRoot, { gate: approval[1] })).holder;
+    return { target, question: found.gate.question, askedAt: found.gate.askedAt, status: found.gate.answer ? "answered" : "pending", answeredAt: found.gate.answer?.answeredAt ?? null, answer: answerLabel(found.gate), documents: address ? [artifactLocation(found.artifact.scope, address)] : [], asker };
+  }
+  const initiativeGate = /^gate:([^/]+)\/(.+)$/.exec(target);
+  if (!initiativeGate) return closed;
+  const { readCoordinationState } = await import("./state.mjs");
+  const read = await readCoordinationState({ projectRoot, initiative: initiativeGate[1] });
+  const gate = (read.state?.pending ?? []).find((item: any) => item?.id === initiativeGate[2]);
+  if (!gate) return closed;
+  const documents = [];
+  for (const file of Array.isArray(gate.artifacts) ? gate.artifacts : []) {
+    const placed = await storeArtifactLocation(projectRoot, file).catch(() => null);
+    if (placed) documents.push(placed.location);
+  }
+  const asker = (await readGateAsker(projectRoot, { initiative: initiativeGate[1], gate: gate.id })).holder;
+  return { target, question: gate.question, askedAt: gate.askedAt, status: gate.answer ? "answered" : "pending", answeredAt: gate.answer?.answeredAt ?? null, answer: answerLabel(gate), documents, asker };
+}
+
+// A gate's answer as one line: the chosen option's label, or the free answer, and the person's note; null for a gate without an answer.
+function answerLabel(gate: any): string | null {
+  const answer = gate?.answer;
+  if (!answer) return null;
+  const choice = answer.choice === null || answer.choice === undefined ? null : (Array.isArray(gate.options) ? gate.options.find((option: any) => option?.id === answer.choice)?.label : null) ?? String(answer.choice);
+  const note = typeof answer.note === "string" && answer.note ? answer.note : null;
+  return [choice, note].filter(Boolean).join(" — ") || null;
+}
+
+/**
+ * The newest gate without an answer that the session with a holder id asked and that names the store artifact at a location, path being its checkout path or null:
+ * a question on it, an approval of it, or an initiative's gate whose artifacts include it, as { target, question, askedAt }; null when it asked none.
+ */
+export async function pendingGateAsked(projectRoot: string, holder: string, { location, path: file }: { location: string; path: string | null }) {
+  return refusing(async () => {
+    const seen = await seenScopes(projectRoot);
+    const held = await atLocation(seen, location);
+    if (!held) return null;
+    const found: { target: string; question: string; askedAt: string }[] = [];
+    for (const item of await questionGatesOf(seen, held.scope, held.address)) {
+      if (item.gate.status === "pending" && item.author?.type === "agent" && item.author.session === holder) found.push({ target: noteGateTarget(held.scope, location, item.gate.id), question: item.gate.question, askedAt: item.gate.askedAt });
+    }
+    const { readGateAsker } = await import("./gate-askers.mjs");
+    if (hasStatus(held.address.kind)) {
+      for (const gate of (await statusRecordOf(seen, held.scope, held.address)).pending) {
+        if ((await readGateAsker(projectRoot, { gate: gate.id })).holder === holder) found.push({ target: `approval:${gate.id}`, question: gate.question, askedAt: gate.askedAt });
+      }
+    }
+    if (file !== null) {
+      const { listInitiatives } = await import("./record-store.mjs");
+      const { readCoordinationState } = await import("./state.mjs");
+      for (const initiative of await listInitiatives(projectRoot).catch(() => [])) {
+        const read = await readCoordinationState({ projectRoot, initiative }).catch(() => null);
+        for (const gate of read?.state?.pending ?? []) {
+          if (!gate || gate.answer || !Array.isArray(gate.artifacts) || !gate.artifacts.includes(file)) continue;
+          if ((await readGateAsker(projectRoot, { initiative, gate: gate.id })).holder === holder) found.push({ target: `gate:${initiative}/${gate.id}`, question: gate.question, askedAt: gate.askedAt });
+        }
+      }
+    }
+    return found.sort((left, right) => left.askedAt < right.askedAt ? 1 : left.askedAt > right.askedAt ? -1 : 0)[0] ?? null;
+  });
+}
+
+/**
+ * What people wrote on a gate's documents while it waited, as its answer carries it: every note and reply by a person on each document after askedAt and no later than answeredAt,
+ * oldest first, as { note, reply, text, author, at, held, given }, held true for one held for this gate's answer. documents are checkout paths or { location }; one that no seen scope holds is left out.
+ * A store that cannot be read gives none, since the answer itself still reaches the session.
+ */
+export async function answerNotes(projectRoot: string, { target, askedAt, answeredAt, documents, settle = true }: { target: string; askedAt: string | null; answeredAt: string | null; documents: (string | { location: string })[]; settle?: boolean }) {
+  try {
+    if (!documents.length || (((await readWorkflowConfig(projectRoot)).workspace?.store ?? null) === null)) return [];
+    const seen = await seenScopes(projectRoot);
+    const found: any[] = [];
+    const locations = new Set<string>();
+    for (const document of documents) {
+      const location = typeof document === "string" ? (await storeArtifactLocation(projectRoot, document).catch(() => null))?.location : document.location;
+      if (typeof location !== "string" || locations.has(location)) continue;
+      locations.add(location);
+      const held = await atLocation(seen, location);
+      if (!held) continue;
+      const artifact = await currentArtifact(seen, held.scope, held.address, location);
+      if (artifact) found.push(...await answerNotesOn(seen, held.scope, held.address, artifact, { since: askedAt, until: answeredAt, target }, { settle }));
+    }
+    return found.sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : 0);
+  } catch {
+    return [];
+  }
 }
 
 /**
