@@ -221,6 +221,16 @@ export function mountDocumentNotes(options: Options) {
   return controller;
 }
 
+// Marks a send hint `shortened` while its two-line clamp cuts its text, so the kit tooltip shows the whole hint and a keyboard user reaches it by Tab.
+function clampedHint(hint: any) {
+  requestAnimationFrame(() => {
+    const cut = hint.isConnected && hint.scrollHeight > hint.clientHeight + 1;
+    hint.toggleAttribute("shortened", cut);
+    if (cut) hint.setAttribute("tabindex", "0");
+    else hint.removeAttribute("tabindex");
+  });
+}
+
 class Controller {
   options: Options;
   notes: any[];
@@ -1186,13 +1196,13 @@ class Controller {
     const showHint = () => {
       if (!entries.length) {
         hint.removeAttribute("data-send-hint");
-        hint.removeAttribute("title");
+        clampedHint(hint);
         hint.replaceChildren("Type ", make("prism-kbd", {}, "@"), " to mention");
         return;
       }
       hint.setAttribute("data-send-hint", "");
       hint.textContent = entries.map((entry) => lines.get(entry.session)?.consequence || entry.reason || "").filter(Boolean).join(" ");
-      hint.title = hint.textContent;
+      clampedHint(hint);
     };
     const draw = (read: TargetsRead | null) => {
       entries = read?.sessions ?? [];
@@ -1596,7 +1606,7 @@ class Controller {
     const slot = make("div", { class: "note-goes-to-slot" });
     const hint = make("span", { class: "note-composer-hint", "data-send-hint": "" });
     let line: any = null;
-    const showHint = () => { hint.textContent = line ? line.consequence : "Your answer marks this question addressed."; hint.title = hint.textContent; };
+    const showHint = () => { hint.textContent = line ? line.consequence : "Your answer marks this question addressed."; clampedHint(hint); };
     const fill = () => {
       const field = gateListings.get(target)?.goesTo ?? null;
       if (!field) {
