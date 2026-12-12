@@ -121,12 +121,20 @@ test("ideation adds the roadmap entry that the removed roadmap skill used to add
 });
 
 test("keeps common terms aligned with the workflow", async () => {
-  const workflow = await skill("workflow");
+  const workflow = `${await skill("workflow")}\n${await reference("workflow", "common-terms.md")}`;
   for (const term of ["Contract", "Assumption probe", "Frozen tests", "Staged tests", "Contract scope", "Slice plan", "Split evidence", "Design proposal", "View", "Review mark", "Child status", "Design gate", "Accepted design", "Verification run", "Implementation review", "Review probe", "Feature file", "Step definition", "Executable contract", "`recovery.md`", "Pause checkpoint"]) {
     assert.ok(workflow.includes(`| ${term} |`), term);
   }
   for (const retired of ["Design audit", "Change map", "Context plan", "Red checkpoint", "Atomic slice", "Resolution exchange", "Review base", "Implementation step"]) {
     assert.ok(!workflow.includes(`| ${retired} |`), retired);
+  }
+});
+
+test("keeps each shipped skill body within Antigravity's 24000-byte limit", async () => {
+  for (const name of [...productiveSkills, "migrate-artifact", "open"]) {
+    const source = await skill(name);
+    const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+    assert.ok(Buffer.byteLength(body, "utf8") <= 24000, `${name}/SKILL.md body is ${Buffer.byteLength(body, "utf8")} bytes (limit 24000)`);
   }
 });
 

@@ -335,5 +335,6 @@ test("clause 34: implementation and orchestration pass a chat approval only wher
     }
     assert.match(text, /`chatApproval: true`/, `${name} says when it may pass chatApproval`);
   }
-  assert.match(skill("workflow"), /`sandbox-exit`/);
+  const workflowTerms = `${skill("workflow")}\n${readFileSync(fileURLToPath(new URL("../../skills/workflow/references/common-terms.md", import.meta.url)), "utf8")}`;
+  assert.match(workflowTerms, /`sandbox-exit`/);
 });

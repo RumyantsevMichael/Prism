@@ -61,7 +61,7 @@ test("clause 38: an implementer reports a needed command and never records one",
 test("clause 39: setup asks no test command, and the terms and the user guide describe discovered commands", async () => {
   const setup = await skill("setup");
   assert.doesNotMatch(section(setup, "2. Interview the person"), /test command/i);
-  const terms = section(await skill("workflow"), "Common terms");
+  const terms = `${section(await skill("workflow"), "Common terms")}\n${await read("skills/workflow/references/common-terms.md")}`;
   assert.match(term(terms, "Test command record"), /`record_test_command`/);
   assert.match(term(terms, "Test command record"), /confirm/i);
   assert.match(term(terms, "Verification run"), /recorded test command|test command record/i);

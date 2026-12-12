@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -18,6 +18,11 @@ test("the development marketplace serves the checkout under the published plugin
   assert.deepEqual(await read(path.join(directory, "prism/hooks.json")), await read(path.join(checkout, "hooks.json")));
   assert.ok(existsSync(path.join(directory, "prism/hooks/hooks.json")));
   assert.ok(!existsSync(path.join(directory, "prism/.git")));
+  const skillLink = path.join(directory, "prism/.claude/skills/add-dependency");
+  if (existsSync(skillLink) && (await lstat(skillLink)).isSymbolicLink()) {
+    assert.ok(!path.isAbsolute(await readlink(skillLink)), "copied symlinks stay relative inside the marketplace");
+    assert.ok((await realpath(skillLink)).startsWith(`${await realpath(path.join(directory, "prism"))}${path.sep}`));
+  }
   for (const [catalog, source] of [
     [".claude-plugin/marketplace.json", "./prism"],
     [".agents/plugins/marketplace.json", { source: "local", path: "./prism" }]
