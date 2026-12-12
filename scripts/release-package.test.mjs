@@ -24,6 +24,7 @@ async function fixture() {
   await write(root, "mcp_config.json", '{"mcpServers":{"prism-review":{"command":"node","args":["${PLUGIN_ROOT}/dist/server/mcp.mjs"]}}}\n');
   await write(root, "hooks.json", '{"prism":{"Stop":[{"type":"command","command":"node ./dist/hooks/run.mjs"}]}}\n');
   await write(root, ".agents/plugins/marketplace.json", '{"name":"prism","plugins":[{"name":"prism","source":{"source":"local","path":"./"},"category":"Engineering"}]}\n');
+  await write(root, ".agents/skills/ci-workflows/SKILL.md", "---\nname: ci-workflows\n---\n");
   await write(root, "skills/demo/SKILL.md", "---\nname: demo\n---\n");
   await write(root, "dist/server/mcp.mjs", "export {};\n");
   await write(root, "dist/native/prism-native-linux-x64.tar.gz", "ignored archive");

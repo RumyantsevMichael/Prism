@@ -1,4 +1,4 @@
-name: Validate plugin
+name: CI
 
 on:
   workflow_call:
@@ -19,10 +19,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The shards balance their files by durations: the committed tables, with each duration that main's latest Validate run recorded in its place,
+  # The shards balance their files by durations: the committed tables, with each duration that main's latest CI run recorded in its place,
   # so a new or slower test file stops landing on one shard by chance. Every shard of a run reads the one table this job collects, so they all compute the same split.
   # Without a recorded run, or when its files cannot be read, the shards balance by the committed tables alone.
   shard-durations:
+    name: Load shard durations
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -37,7 +38,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Collect the file durations of main's latest Validate run
+      - name: Collect the file durations of main's latest CI run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -66,6 +67,7 @@ jobs:
   # A test file that the pull request adds or edits runs on both systems whatever is left out, so a new browser file meets Windows before it merges.
   # A push to main, the nightly run, and a release run (with source_ref) leave out nothing.
   test-selection:
+    name: Select tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -104,6 +106,7 @@ jobs:
 
   # Build dist/ once and share it with every downstream test and smoke job instead of repeating npm ci and tsc on every runner.
   build-dist:
+    name: Build dist
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -145,10 +148,10 @@ jobs:
   # Windows users install the same plugin, and its hooks, MCP server, and Git calls behave differently there.
   # scripts/test-shard.mjs balances each system's shards by that system's file durations, test/server/durations.win32.json on Windows and test/server/durations.json on Linux.
   # The collected durations only balance the shards, so the shards run without them when that job fails or is cancelled; they balance by the committed tables then.
-  server-tests:
+  test-shards:
     needs: [build-dist, shard-durations, test-selection]
     if: ${{ !cancelled() && needs.build-dist.result == 'success' && needs.test-selection.result == 'success' }}
-    name: server tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
+    name: Tests (${{ matrix.os == 'windows-2025' && 'Windows' || 'Linux' }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-2025' && 8 || 4 }})
     strategy:
       fail-fast: false
       matrix:
@@ -257,7 +260,7 @@ jobs:
   timing-tests:
     needs: [build-dist, test-selection]
     if: ${{ !cancelled() && needs.build-dist.result == 'success' && needs.test-selection.result == 'success' }}
-    name: timing tests (${{ matrix.os }})
+    name: Timing tests (${{ matrix.os == 'windows-2025' && 'Windows' || 'Linux' }})
     strategy:
       fail-fast: false
       matrix:
@@ -316,7 +319,8 @@ jobs:
         run: |
           node scripts/test-shard.mjs --timing --skip "${{ matrix.os == 'windows-2025' && needs.test-selection.outputs.windows || needs.test-selection.outputs.linux }}" --keep "${{ needs.test-selection.outputs.keep }}" -- --test-timeout=1200000
 
-  checks:
+  static-checks:
+    name: Static checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -344,9 +348,6 @@ jobs:
 
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code
-
-      - name: Install Codex
-        run: npm install -g @openai/codex@0.147.0
 
       - name: Validate manifests, skills, and hooks
         run: claude plugin validate . --strict
@@ -548,22 +549,19 @@ jobs:
         run: |
           node -e "const fs=require('fs'); const expected=[]; const actual=fs.readdirSync('skills').filter(s=>{const path='skills/'+s+'/agents/openai.yaml'; return fs.existsSync(path)&&/^\s*allow_implicit_invocation:\s*false$/m.test(fs.readFileSync(path,'utf8'))}).sort(); if(JSON.stringify(actual)!==JSON.stringify(expected)) process.exit(1); for(const s of expected){const skill=fs.readFileSync('skills/'+s+'/SKILL.md','utf8'); const policy=fs.readFileSync('skills/'+s+'/agents/openai.yaml','utf8'); if(!/^disable-model-invocation: true$/m.test(skill)||!/^\s*allow_implicit_invocation:\s*false$/m.test(policy)) process.exit(1)}"
 
-      - name: Smoke-test Codex package installation
-        env:
-          CODEX_HOME: ${{ runner.temp }}/codex-home
-        run: |
-          mkdir -p "$CODEX_HOME"
-          codex plugin marketplace add "$(node scripts/dev-marketplace.mjs "$RUNNER_TEMP/prism-dev-marketplace")"
-          codex plugin add prism@prism
-          codex plugin list
-
-      - name: Smoke-test Prism tools in real Claude Code and Codex
-        run: node scripts/host-smoke.mjs claude codex
-
-  # The smoke tests start Prism's tools and hooks in real Claude Code and Codex on Windows.
-  windows-smoke:
+  # The smoke tests start Prism's tools and hooks in real Claude Code and Codex on Linux and Windows.
+  host-smoke:
     needs: [build-dist]
-    runs-on: windows-2025
+    name: Host smoke (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux
+          - os: windows-2025
+            label: Windows
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -585,21 +583,33 @@ jobs:
       - name: Install Claude Code and Codex
         run: npm install -g @anthropic-ai/claude-code @openai/codex@0.147.0
 
-      # npm starts both CLIs through .cmd shims, which Node cannot spawn without a shell, so the smoke test runs their real entry points.
-      - name: Smoke-test Prism tools and hooks in real Claude Code and Codex on Windows
+      - name: Smoke-test Codex package installation
+        if: runner.os == 'Linux'
+        env:
+          CODEX_HOME: ${{ runner.temp }}/codex-home
         run: |
-          root="$(npm root -g)"
-          export CLAUDE_BIN="$root/@anthropic-ai/claude-code/bin/claude.exe"
-          export CODEX_BIN="$root/@openai/codex/bin/codex.js"
+          mkdir -p "$CODEX_HOME"
+          codex plugin marketplace add "$(node scripts/dev-marketplace.mjs "$RUNNER_TEMP/prism-dev-marketplace")"
+          codex plugin add prism@prism
+          codex plugin list
+
+      # On Windows npm starts both CLIs through .cmd shims, which Node cannot spawn without a shell, so the smoke test runs their real entry points.
+      - name: Smoke-test Prism tools and hooks in real Claude Code and Codex
+        run: |
+          if [ "${{ runner.os }}" = Windows ]; then
+            root="$(npm root -g)"
+            export CLAUDE_BIN="$root/@anthropic-ai/claude-code/bin/claude.exe"
+            export CODEX_BIN="$root/@openai/codex/bin/codex.js"
+          fi
           node scripts/host-smoke.mjs claude codex
 
   # A model turn on the latest Codex, against a scripted local Responses API, so a Codex release that changes hook inputs, tool names, or transcripts fails before users meet it.
   # A failure here is about a Codex release rather than a pull request's change, so it runs each night and in each release run, not on pull requests or pushes;
-  # it stays out of the validate and windows checks, yet its failure fails the nightly run, which is reported like a failure on main, and the release run.
-  latest-codex-smoke:
+  # it stays out of the ci-gate check, yet its failure fails the nightly run, which is reported like a failure on main, and the release run.
+  codex-latest-smoke:
     needs: [build-dist]
     if: ${{ github.event_name == 'schedule' || inputs.source_ref }}
-    name: latest Codex smoke test (${{ matrix.os }})
+    name: Codex latest smoke
     strategy:
       fail-fast: false
       matrix:
@@ -623,7 +633,7 @@ jobs:
           name: built-dist
           path: dist
 
-      # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the checks and windows-smoke jobs;
+      # Prism reads Codex's settings through the `codex` on PATH, so the oldest supported Codex is installed there, as in the host-smoke job;
       # the model turn itself runs on the latest Codex through CODEX_BIN.
       - name: Install the oldest supported Codex
         run: npm install -g @openai/codex@0.147.0
@@ -643,25 +653,14 @@ jobs:
           done
           node scripts/host-smoke.mjs codex-turn
 
-  # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.
-  validate:
-    needs: [build-dist, checks, test-selection, server-tests, timing-tests, windows-smoke]
+  # ci-gate is the check a pull request waits for; it passes only when every job it names passed.
+  ci-gate:
+    name: CI gate
+    needs: [build-dist, test-selection, static-checks, host-smoke, test-shards, timing-tests]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every check, test shard, timing test, and smoke test
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
-
-  windows:
-    needs: [build-dist, test-selection, server-tests, timing-tests, windows-smoke]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require the test shards, the timing tests, and the Windows smoke tests
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

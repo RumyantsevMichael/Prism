@@ -12,7 +12,8 @@ permissions:
   issues: write
 
 jobs:
-  check:
+  check-budgets:
+    name: Check store read budgets
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

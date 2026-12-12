@@ -73,12 +73,12 @@ test("clause 15: calls the known list counts pass, one more fails, and --update 
   assert.deepEqual(JSON.parse(await readFile(path.join(root, "scripts/store-access-known.json"), "utf8")), { "src/server/review/new-view.mts": 1 });
 });
 
-test("clause 16: the repository passes its own check, which the checks job of Validate runs", async () => {
+test("clause 16: the repository passes its own check, which the static-checks job of CI runs", async () => {
   const result = spawnSync("npm", ["run", "--silent", "check:store-access"], { cwd: repository, encoding: "utf8", shell: process.platform === "win32" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const workflow = await readFile(path.join(repository, ".github/workflows/validate.yml"), "utf8");
-  const start = workflow.indexOf("\n  checks:");
-  assert.notEqual(start, -1, "Validate has a checks job");
+  const start = workflow.indexOf("\n  static-checks:");
+  assert.notEqual(start, -1, "CI has a static-checks job");
   const rest = workflow.slice(start + 1);
   const next = rest.slice(1).search(/\n {2}[a-z][a-z-]*:\n/);
   const checks = next === -1 ? rest : rest.slice(0, next + 1);

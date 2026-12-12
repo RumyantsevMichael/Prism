@@ -188,13 +188,14 @@ npx playwright install chromium
 PRISM_REQUIRE_BROWSER=1 npm test
 ```
 
+Agents follow the [`ci-workflows`](.agents/skills/ci-workflows/SKILL.md) skill before renaming or changing workflows under `.github/workflows/`, and people follow the same conventions.
 CI splits the server tests into four shards on Linux and eight on Windows, each on its own runner, so the browser and Git tests do not hold one runner for half an hour or more.
 A Windows shard runs two test files at a time with `--test-concurrency=2`, because three browser test files at once on one Windows runner fail with `net::ERR_NO_BUFFER_SPACE`.
-`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `validate` and `windows` checks pass only when every shard and timing job passed.
-CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest Validate run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
+`scripts/test-shard.mjs` balances the shards by recorded file durations, from `test/server/durations.win32.json` on Windows and `test/server/durations.json` elsewhere, and the `ci-gate` check (`CI gate`) passes only when every required shard, timing, static-check, and smoke job passed.
+CI keeps those durations current without a commit: each shard records the duration of each of its files, and the `shard-durations` job of the next run puts the durations that `main`'s latest `CI` run recorded in place of the committed ones, so a new or slower test file does not land on one shard by chance.
 Every shard of a run reads that one collected table, so they all compute the same split, and without a recorded run they balance by the committed tables alone.
 The Linux shards run on the newest Node 24 and the Windows shards on Node 22, so both Node versions that users run are tested.
-A push to `main`, the nightly Validate run, and a release run test everything, but a pull request leaves out tests that `main` still covers within a day, so its run stays short.
+A push to `main`, the nightly `CI` run, and a release run test everything, but a pull request leaves out tests that `main` still covers within a day, so its run stays short.
 On Windows a pull request runs no browser test file, which is any test file that reaches `test/server/fixtures/kit-browser.mjs` through its imports, because Linux checks the same pages on every pull request.
 On Linux it skips browser files as well as the whole-app sweep checks when every changed path matches `NON_BROWSER_SAFE_PATHS` in `scripts/test-selection.mjs`, covering only non-runtime documentation, skills, legal notices, and issue or pull request templates.
 Otherwise on Linux it runs the files that check the whole review app at once, the layout check and the mockup comparisons named in `UI_SWEEP_FILES` in `scripts/test-shard.mjs`, only when it changes a path in `UI_PATHS` in `scripts/test-selection.mjs`, such as the review app's code, the demo and mockups, or the test fixtures.
@@ -203,10 +204,10 @@ A test file that the pull request adds or edits runs on both systems whatever is
 The model-turn smoke test on the latest Codex runs only in the nightly and release runs, since its failures come from Codex releases rather than from a pull request.
 A browser failure on Windows in a file the pull request did not touch, or a failed whole-app check, therefore can show first on `main` or in the nightly run, which `Report main failures` records like any failure on `main`.
 Leave out the same files locally with `--skip browser`, `--skip ui-sweep`, or both, and keep some of them with `--keep`, as in `node scripts/test-shard.mjs --shard 2/8 --skip browser,ui-sweep --keep my-page-browser.test.mjs --list`.
-When Validate fails on main, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
+When `CI` fails on `main`, after a push or in the nightly run, the `Report main failures` workflow comments on the open issue labelled `ci-main-failure` with each failed test and its error, and opens that issue when none is open.
 Close that issue once main is stable again.
 A test that fails and then passes on a re-run of the same commit leaves no failed check behind, so the `Flaky test log` workflow records it.
-Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a Validate attempt during the last seven days on a commit that later passed Validate, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
+Every six hours it rewrites the open issue labelled `ci-flaky-tests` with each test that failed in a `CI` attempt during the last seven days on a commit that later passed `CI`, and it opens a `bug` labelled `ci-flaky-test` for a test that flaked at least twice.
 Run it by hand with `node scripts/flake-log.mjs --days 7 --dry-run`, which prints the issue body instead of writing it.
 A test file that the durations do not list counts as a median file, so a new file needs no update to run.
 Run one shard locally the way CI does, or list its files:
@@ -217,7 +218,7 @@ node scripts/test-shard.mjs --shard 2/4 --list
 ```
 
 A test file that asserts a wall-clock bound of the app, such as a file opening within 500 milliseconds, runs in no shard.
-CI's `timing tests` jobs run those files one at a time on Linux and Windows, with no other test beside them, because a busy runner would count its other work toward the bound.
+CI's `Timing tests` jobs run those files one at a time on Linux and Windows, with no other test beside them, because a busy runner would count its other work toward the bound.
 Name such a file in `TIMING_FILES` in `scripts/test-shard.mjs`, and run them locally the way CI does:
 
 ```bash
@@ -242,7 +243,7 @@ A test waits for the event or state it checks, never for a fixed time, because a
 - `pause(ms, reason)` is the only fixed pause, for a check that something does not happen or a time the test itself is about, and its reason says why nothing can be awaited.
 
 Prefer an event the code already gives, such as a locator's `waitFor`, a response, or a pushed event, and add one to the code where that is cheap.
-`npm run check:test-waits` fails on `waitForTimeout` and on a fixed sleep directly followed by an assertion, and the `checks` job runs it.
+`npm run check:test-waits` fails on `waitForTimeout` and on a fixed sleep directly followed by an assertion, and the `static-checks` job runs it.
 It also counts every other sleep in `test/`, such as a file's own `delay` helper or a Promise around `setTimeout`, against `scripts/test-waits-known.json`.
 A file may not gain a sleep over its known number.
 When a change removes one, `npm run check:test-waits -- --update` lowers the number, and the check fails until it does, so the list only shrinks.
@@ -283,7 +284,7 @@ Put every input of a derived value that does not come from the store, such as th
 `shared(key, compute)` gives identical computations in flight one result, and the review server shares identical GET requests through it.
 A hand edit of a file in the clone shows after the next sync that changes the file, or after the server restarts.
 Git's own data under `.git/` and the sync's state under `.prism-sync/` stay outside the layer, and so does the Git work of `src/server/workflow/record-store-sync.mts`.
-`npm run check:store-access` keeps code from reading the store around the layer, and the `checks` job runs it.
+`npm run check:store-access` keeps code from reading the store around the layer, and the `static-checks` job runs it.
 It scans the `.mts` files under `src/server`, leaving out `store-reads.mts` and `record-store-sync.mts`.
 In `record-store.mts`, in `store-artifacts.mts`, and in each module that imports `recordStoreOf`, `seenScopes`, `storeSyncBase`, `resolveRecordFile`, `resolveArtifactFile`, `resolveStatusFile`, `resolveLedgerFile`, or `statusFileResolver`, it counts each call of a function imported from `node:fs` or `node:fs/promises`, leaving out comments and string literals.
 `scripts/store-access-known.json` maps each module that still makes such calls to its known count.
@@ -453,7 +454,7 @@ Shared source unit, index, and worker message types live in `src/server/reposito
 Edit runtime sources under `src/`, then regenerate the complete runtime tree under `dist/`.
 The build compiles TypeScript and copies the remaining JavaScript, browser assets, and runtime registries.
 `dist/` is ignored, so commit only the sources.
-CI builds `dist/` once in the `build-dist` job to share with downstream test and smoke jobs (and in the `checks` job), and each release package ships the generated JavaScript, so users do not need a TypeScript compiler.
+CI builds `dist/` once in the `build-dist` job to share with downstream test and smoke jobs (and in the `static-checks` job), and each release package ships the generated JavaScript, so users do not need a TypeScript compiler.
 CI shards also cache Playwright Chromium and install Playwright only when `scripts/test-shard.mjs --has-browser` reports that the shard will run browser tests.
 
 ```bash
