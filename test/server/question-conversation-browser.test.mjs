@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { browserRequest, eventually, isolateGit, ok } from "./fixtures/workspace-artifacts.mjs";
 import { ROOT, contrastFailures, skip as noBrowser } from "./fixtures/kit-browser.mjs";
-import { controlledPath } from "./fixtures/launched-sessions.mjs";
+import { controlledPath, writeStub } from "./fixtures/launched-sessions.mjs";
 import { repainted, settled } from "./fixtures/wait.mjs";
 import { PLAN, QUESTION, SHOWN, notesOf, panel, project, tab } from "./fixtures/side-panel-notes.mjs";
 
@@ -21,8 +20,7 @@ test.after(() => rm(environment, { recursive: true, force: true }));
 // A claude on PATH that lists no running agents and answers --version, so the asker can be resumed and a new session can start here.
 const bin = path.join(environment, "question-conversation-bin");
 await mkdir(bin, { recursive: true });
-await writeFile(path.join(bin, "claude"), `#!${process.execPath}\nconst a=process.argv.slice(2);if(a[0]==="agents"){process.stdout.write("[]\\n");process.exit(0)}if(a.includes("--version")){process.stdout.write("2.1.330\\n");process.exit(0)}\n`);
-chmodSync(path.join(bin, "claude"), 0o755);
+await writeStub(bin, "claude", `#!${process.execPath}\nconst a=process.argv.slice(2);if(a[0]==="agents"){process.stdout.write("[]\\n");process.exit(0)}if(a.includes("--version")){process.stdout.write("2.1.330\\n");process.exit(0)}\n`);
 process.env.PATH = controlledPath(bin, process.env.PATH);
 
 const NO = QUESTION.options[1];
