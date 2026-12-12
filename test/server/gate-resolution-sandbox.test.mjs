@@ -25,6 +25,7 @@ test.after(() => rm(privateData, { recursive: true, force: true }));
 const { getInitiative, updateInitiative } = await import("../../dist/server/workflow/initiative.mjs");
 const { verifySlice } = await import("../../dist/server/workflow/verification.mjs");
 const { answerUserGate, readCoordinationState, updateCoordinationState } = await import("../../dist/server/workflow/state.mjs");
+const { applyAction, listActions } = await import("../../dist/server/workflow/actions.mjs");
 
 const INITIATIVE = "reports";
 const MACHINE = os.hostname().split(".")[0] || "an unnamed host";
@@ -252,19 +253,77 @@ test("clauses 27, 29: approvals of the earlier approval file still count, read a
   await rm(APPROVALS, { force: true });
 });
 
-test("clause 27: an ask that the earlier release left open counts as this machine's ask once the person allows it", async (context) => {
-  await machine(context);
-  const root = await project(context);
+// The question of an ask that the earlier release left open, which that release asked before Prism kept its own copy of its questions.
+async function earlierRequest(root) {
   const opened = await updateCoordinationState({ projectRoot: root, initiative: INITIATIVE, expectedRevision: (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).revision, changes: { gateOperations: [{ op: "ask", kind: "decision", slice: "download", question: `Allow Prism to run this test command to verify slices in this project?\n\n${COMMAND}`, context: "A slice is done only when Prism itself runs the project's tests and they pass.", artifacts: [".prism/workflow.md"], options: [{ id: "allow", label: "Allow this command", consequence: "Prism runs it." }, { id: "decline", label: "Decline", consequence: "Prism does not run it." }], recommended: { option: "allow", reason: "It is the configured command." } }] } });
   const gateId = opened.openedGates[0].id;
   const bytes = `${JSON.stringify({ schemaVersion: 1, approved: {}, requests: { [gateId]: { key: key(root, COMMAND), initiative: INITIATIVE, askedAt: "2026-10-01T10:00:00.000Z" } } }, null, 2)}\n`;
   await writeFile(APPROVALS, bytes);
+  return { gateId, bytes };
+}
+
+/** Answer as the person does on the review page: pick the option the page shows with the given label. */
+async function pickOnPage(root, id, label) {
+  const target = `gate:${INITIATIVE}/${id}`;
+  const action = (await listActions({ projectRoot: root, target })).actions.find((item) => item.id === "gate.answer");
+  assert.ok(action?.available, "the page offers an answer");
+  const options = action.fields.find((field) => field.name === "choice" || field.id === "choice").options;
+  const picked = options.find((item) => item.label === label);
+  assert.ok(picked, `the page shows the option ${label}`);
+  const applied = await applyAction({ projectRoot: root, target, action: "gate.answer", input: { choice: picked.value ?? picked.id }, revision: action.revision, via: "review-app" });
+  assert.ok(applied.applied, JSON.stringify(applied));
+}
+
+const EARLIER_ASK = /asked this question before it kept its own copy of the questions it asks/;
+
+test("clause 27: an allow of an ask that the earlier release left open without Prism's copy of its question closes it with a reason that says so and asks again", async (context) => {
+  await machine(context);
+  const root = await project(context);
+  const { gateId, bytes } = await earlierRequest(root);
   context.after(() => rm(APPROVALS, { force: true }));
-  await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: gateId, choice: "allow" });
-  const passed = await verify(root, "download", { approvalGate: gateId });
+  // The page shows the person Decline on the allow option, as an agent may have swapped the labels, and Prism holds no copy of the question to tell.
+  const file = path.join(root, ".prism/initiatives", INITIATIVE, "state.json");
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  const gate = stored.pending.find((item) => item.id === gateId);
+  [gate.options[0].label, gate.options[1].label] = [gate.options[1].label, gate.options[0].label];
+  await writeFile(file, `${JSON.stringify(stored, null, 2)}\n`);
+  await pickOnPage(root, gateId, "Decline");
+  const again = await verify(root, "download", { approvalGate: gateId });
+  assert.equal(again.status, "approval_needed", "the allow did not run the command");
+  assert.notEqual(again.gateId, gateId);
+  const current = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state;
+  const reason = current.closed.find((item) => item.id === gateId)?.reason ?? "";
+  assert.match(reason, EARLIER_ASK);
+  assert.doesNotMatch(reason, /did not match/, "the reason does not suggest the question was changed");
+  assert.deepEqual(current.pending.map((item) => item.id), [again.gateId], "only the new ask waits");
+  await pickOnPage(root, again.gateId, "Allow this command");
+  const passed = await verify(root, "download", { approvalGate: again.gateId });
   assert.equal(passed.status, "passed");
-  assert.deepEqual([passed.allowedBy.gate, passed.allowedBy.resolver], [gateId, "review-app"]);
+  assert.deepEqual([passed.allowedBy.gate, passed.allowedBy.resolver], [again.gateId, "review-app"]);
   assert.equal(await readFile(APPROVALS, "utf8"), bytes, "the earlier file stays exactly as it was");
+});
+
+test("clause 27: an unanswered ask that the earlier release left open without Prism's copy of its question is closed at the next verification, so the person answers only the new ask", async (context) => {
+  await machine(context);
+  const root = await project(context);
+  const { gateId } = await earlierRequest(root);
+  context.after(() => rm(APPROVALS, { force: true }));
+  const asked = await verify(root);
+  assert.equal(asked.status, "approval_needed");
+  assert.notEqual(asked.gateId, gateId);
+  const current = (await readCoordinationState({ projectRoot: root, initiative: INITIATIVE })).state;
+  assert.match(current.closed.find((item) => item.id === gateId)?.reason ?? "", EARLIER_ASK);
+  assert.deepEqual(current.pending.map((item) => item.id), [asked.gateId]);
+});
+
+test("clause 27: a decline of an ask that the earlier release left open without Prism's copy of its question still declines", async (context) => {
+  await machine(context);
+  const root = await project(context);
+  const { gateId } = await earlierRequest(root);
+  context.after(() => rm(APPROVALS, { force: true }));
+  await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id: gateId, choice: "decline" });
+  const declined = await verify(root, "download", { approvalGate: gateId });
+  assert.equal(declined.status, "declined");
 });
 
 test("clause 34: implementation and orchestration pass a chat approval only where the ask offers the chat path, with the person's words", () => {
