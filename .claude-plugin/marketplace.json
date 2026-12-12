@@ -11,8 +11,8 @@
       "source": {
         "source": "github",
         "repo": "RumyantsevMichael/Prism",
-        "ref": "prism--v0.46.0",
-        "sha": "1d381aabedfde2f11ce82e7e675c261bf64e944b"
+        "ref": "prism--v0.47.0",
+        "sha": "da1acf02398062eac49ca4c26495625ca90c6b3c"
       },
       "displayName": "Prism",
       "description": "Code-centered workflow with EARS requirements, architecture decisions, outcome slices designed as frozen contracts, verified implementation, and opt-in independent review.",
