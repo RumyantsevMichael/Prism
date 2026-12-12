@@ -143,6 +143,21 @@ jobs:
           name: shard-durations
           path: shard-durations
 
+      # Windows creates processes and small files much more slowly than Linux, and the tests create many of both in the temporary folder, mostly Git stores.
+      # A Dev Drive (ReFS, which Defender scans asynchronously) for the temporary folder makes that cheaper.
+      - name: Put the temporary folder on a Dev Drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List
+          $vhd = "C:\dev-drive.vhdx"
+          $volume = New-VHD -Path $vhd -SizeBytes 20GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -Passthru | New-Partition -AssignDriveLetter -UseMaximumSize | Format-Volume -DevDrive -Confirm:$false -Force
+          $drive = "$($volume.DriveLetter):"
+          fsutil devdrv query $drive
+          New-Item -ItemType Directory -Path "$drive\tmp" | Out-Null
+          "TEMP=$drive\tmp" >> $env:GITHUB_ENV
+          "TMP=$drive\tmp" >> $env:GITHUB_ENV
+
       # The review app's browser tests run in Chromium through a global Playwright, which is not a repository dependency.
       - name: Install Playwright for the browser tests
         run: npm install -g playwright@1.63.0
