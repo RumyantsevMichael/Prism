@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Keeps one rolling issue, labelled ci-flaky-tests, that lists every test that failed in a Validate attempt during the last days
-// on a commit that later passed Validate, so a flake is recorded even when a re-run makes the check green.
+// Keeps one rolling issue, labelled ci-flaky-tests, that lists every test that failed in a CI attempt during the last days
+// on a commit that later passed CI, so a flake is recorded even when a re-run makes the check green.
 // A test that flaked at least twice in that window gets its own bug issue, unless one with its title is open.
 // Usage: node scripts/flake-log.mjs [--days 7] [--dry-run]  (needs the gh CLI and GH_TOKEN; GITHUB_REPOSITORY names the repository)
 import { execFileSync } from "node:child_process";
@@ -46,7 +46,7 @@ export function failedTests(log) {
 }
 
 /**
- * The flaky tests among failure records, each { name, file, error, os, at, sha, url }, given the commits that passed Validate:
+ * The flaky tests among failure records, each { name, file, error, os, at, sha, url }, given the commits that passed CI:
  * one entry per test with its count, the systems it failed on, its last time, error, and job link, most flakes first.
  */
 export function flakyTests(records, passedCommits) {
@@ -71,8 +71,8 @@ export function flakeReport({ flaky, days, since, attempts, failedAttempts, now,
     `| ${entry.count} | ${cell(entry.name)} | ${cell(entry.file ?? "")} | ${[...entry.systems].sort().join(", ")} | [${entry.last.at.slice(0, 10)}](${entry.last.url}) | ${cell(entry.last.error)} |`
   );
   return [
-    `Tests that failed in a Validate attempt during the last ${days} days, since ${since.slice(0, 10)}, on a commit that later passed Validate. Updated ${now.slice(0, 16).replace("T", " ")} UTC; this body is rewritten on each update.`,
-    `${failedAttempts} of ${attempts} Validate attempts in the window failed. A test that flaked ${OWN_ISSUE_AT} or more times gets its own issue labelled \`${TEST_LABEL}\`.`,
+    `Tests that failed in a CI attempt during the last ${days} days, since ${since.slice(0, 10)}, on a commit that later passed CI. Updated ${now.slice(0, 16).replace("T", " ")} UTC; this body is rewritten on each update.`,
+    `${failedAttempts} of ${attempts} CI attempts in the window failed. A test that flaked ${OWN_ISSUE_AT} or more times gets its own issue labelled \`${TEST_LABEL}\`.`,
     rows.length
       ? ["| Flakes | Test | File | Systems | Last | Last error |", "| --- | --- | --- | --- | --- | --- |", ...rows].join("\n")
       : "No test flaked in this window.",
@@ -192,7 +192,7 @@ async function main() {
     const title = testIssueTitle(entry);
     if (listed.has(title)) continue;
     const body = [
-      `\`${entry.name}\`${entry.file ? ` in \`test/server/${entry.file}\`` : ""} failed ${entry.count} times in the last ${days} days on commits that later passed Validate, on ${[...entry.systems].sort().join(" and ")}.`,
+      `\`${entry.name}\`${entry.file ? ` in \`test/server/${entry.file}\`` : ""} failed ${entry.count} times in the last ${days} days on commits that later passed CI, on ${[...entry.systems].sort().join(" and ")}.`,
       `Last failure: ${entry.last.url}`,
       entry.last.error ? `\`\`\`\n${entry.last.error}\n\`\`\`` : "",
       "Find what the test waits for or assumes about time, and make it wait for the event that ends the work, as CONTRIBUTING's \"Waiting in tests\" describes."

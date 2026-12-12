@@ -47,7 +47,7 @@ function shardCounts(body) {
   return (os) => Number(os === chosen[1] ? chosen[2] : chosen[3]);
 }
 
-// The server-tests matrix's runs: every os and shard pair, less the pairs its exclude list names.
+// The test-shards matrix's runs: every os and shard pair, less the pairs its exclude list names.
 function matrixRuns(text) {
   const list = (name) => /^ {8}NAME: \[([^\]]*)\]$/m.source.replace("NAME", name);
   const oses = new RegExp(list("os"), "m").exec(text)?.[1].split(",").map((item) => item.trim()) ?? [];
@@ -56,11 +56,11 @@ function matrixRuns(text) {
   return oses.flatMap((os) => shards.map((shard) => ({ os, shard }))).filter((run) => !excluded.includes(`${run.os} ${run.shard}`));
 }
 
-// The validate check passes only once the server test shards passed, and each shard with browser tests installs the browser before its tests.
+// The ci-gate check passes only once every required job passed, and each shard with browser tests installs the browser before its tests.
 test("clause 83: the validate job installs Playwright and Chromium before the tests and requires the browser while they run", async () => {
-  const validate = await workflowJob("validate");
-  assert.match(validate.text, /^ {4}needs: \[[^\]]*\bbuild-dist\b[^\]]*\bserver-tests\b[^\]]*\]$/m, "validate waits for build-dist and the server test shards");
-  const { text, steps } = await workflowJob("server-tests");
+  const gate = await workflowJob("ci-gate");
+  assert.match(gate.text, /^ {4}needs: \[[^\]]*\bbuild-dist\b[^\]]*\btest-shards\b[^\]]*\]$/m, "ci-gate waits for build-dist and the test shards");
+  const { text, steps } = await workflowJob("test-shards");
   const planning = steps.findIndex((step) => /node scripts\/test-shard\.mjs --shard \$\{\{ matrix\.shard \}\}\/.*--has-browser/.test(step.body));
   assert.ok(planning >= 0, "a step checks whether this shard runs browser tests");
   const testing = steps.findIndex((step) => /node scripts\/test-shard\.mjs --shard \$\{\{ matrix\.shard \}\}\//.test(step.body) && !/--has-browser/.test(step.body));
@@ -82,12 +82,12 @@ test("clause 83: the validate job installs Playwright and Chromium before the te
   }
 });
 
-test("the validate and windows checks pass only when the test shards passed", async () => {
-  for (const name of ["validate", "windows"]) {
-    const { text, steps } = await workflowJob(name);
-    assert.match(text, /^ {4}needs: \[[^\]]*\bserver-tests\b[^\]]*\]$/m, `${name} waits for the test shards`);
-    assert.ok(steps.some((step) => /join\(needs\.\*\.result, ' '\)/.test(step.body) && /\[ "\$result" = success \] \|\| exit 1/.test(step.body)), `${name} fails unless every job it waits for succeeded`);
+test("the ci-gate check passes only when every required job passed", async () => {
+  const { text, steps } = await workflowJob("ci-gate");
+  for (const job of ["build-dist", "test-selection", "static-checks", "host-smoke", "test-shards", "timing-tests"]) {
+    assert.match(text, new RegExp(`^ {4}needs: \\[[^\\]]*\\b${job}\\b[^\\]]*\\]$`, "m"), `ci-gate waits for ${job}`);
   }
+  assert.ok(steps.some((step) => /join\(needs\.\*\.result, ' '\)/.test(step.body) && /\[ "\$result" = success \] \|\| exit 1/.test(step.body)), "ci-gate fails unless every job it waits for succeeded");
 });
 
 test("clause 83: with PRISM_REQUIRE_BROWSER set, a browser test without Playwright fails instead of skipping", async () => {

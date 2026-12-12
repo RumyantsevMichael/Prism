@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   antigravity-smoke:
-    name: Antigravity smoke canary
+    name: Host smoke (Antigravity)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
