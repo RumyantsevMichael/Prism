@@ -425,6 +425,29 @@ prism-menu-group[layout="segmented"] prism-menu-item {
   flex: 1 1 0;
 }
 
+/* ---------- prism-chip-choice: a single choice drawn as chips that wrap; the chosen chip takes the accent, as a pressed chip does ---------- */
+
+prism-chip-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--prism-space-2);
+  min-width: 0;
+}
+
+prism-chip-choice > prism-chip[role="radio"] {
+  cursor: pointer;
+}
+
+prism-chip-choice > prism-chip[aria-checked="false"]:hover {
+  --tone-edge: var(--prism-color-line-control);
+}
+
+prism-chip-choice > prism-chip[aria-checked="true"] {
+  --tone: var(--prism-color-accent-text);
+  --tone-fill: var(--prism-color-accent-soft);
+  --tone-edge: var(--prism-color-accent);
+}
+
 /* ---------- prism-segmented: a few views or modes as one switch; the chosen segment stands on the surface inside the control line, so the choice reaches 3:1 ---------- */
 prism-segmented {
   display: inline-flex;
@@ -2559,6 +2582,53 @@ prism-menu-picker:not(:defined) > * {
 
 .prism-menu-picker-chevron {
   color: var(--prism-color-ink-muted);
+}
+
+/* ---------- prism-goes-to: Goes to beside a menu picker of the targets, or the one target as plain text, on one row that shortens the target ---------- */
+
+prism-goes-to {
+  display: flex;
+  align-items: center;
+  gap: var(--prism-space-3);
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-control-height-sm);
+  white-space: nowrap;
+}
+
+prism-goes-to > .prism-goes-to-picker {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  gap: var(--prism-space-3);
+}
+
+/* The chosen target's display shortens first and the label only once the display has no room left, so the line keeps both on one row at a phone's width. */
+prism-goes-to .prism-menu-picker-label,
+.prism-goes-to-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--prism-color-ink-muted);
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
+
+prism-goes-to .prism-menu-picker-button,
+.prism-goes-to-display {
+  flex: 0 1000 auto;
+}
+
+prism-goes-to .prism-menu-picker-display,
+.prism-goes-to-display {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-goes-to-display {
+  color: var(--prism-color-ink);
+  font-weight: var(--prism-font-weight-medium);
 }
 
 /* ---------- Run choices: one prism-picker per run choice, a choice of its own purpose across the width and the agents two to a row ---------- */

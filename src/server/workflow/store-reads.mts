@@ -10,7 +10,7 @@ import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
 // It keeps, per store and in memory only, a revision that changes at each write that this or another Prism process on the machine makes there and at each sync,
 // run by any of them, that changed files, the bytes and versions of the files it read, the folder table of the checks on their paths, and values derived from them,
 // so a read over an unchanged store opens no file it already read and a computation over it runs once per revision.
-// Other processes are seen from a stamp of the store's HEAD and of a write token that every process's write, remove, and changed replace,
+// Other processes are seen from a stamp of the store's HEAD and of a write token that every process's write, remove, changed, and sync replace,
 // taken at most once per read scope and once per call outside one by lstat alone, so neither Git nor a store file is opened while neither moved.
 // The file itself is looked at without following a link at every read, and a kept entry is answered only while that look finds the file it read,
 // so a file replaced in any other way is read again rather than answered stale.
@@ -63,9 +63,10 @@ export function onStoreEntriesDropped(listener: (base: string, relatives: string
   return () => { dropListeners.delete(listener); };
 }
 
-// git is null while the store's HEAD is unknown, which no later stamp equals.
-// The stamp of HEAD and the write token, and the loose ref file of HEAD's branch that the stamp looked at, or null when HEAD is detached or unknown.
-type Stamp = { git: string | null; token: string; refFile: string | null };
+// The stamp of HEAD and the write token, whether HEAD is known, and the loose ref file of HEAD's branch that the stamp looked at, or null when HEAD is detached or unknown.
+// While HEAD is unknown, git stamps by lstat the Git entries the layer looked at, so it moves when one of them is replaced; no stamp of a known HEAD equals it.
+type GitStamp = { git: string; known: boolean; refFile: string | null };
+type Stamp = GitStamp & { token: string };
 const bigStamp = (info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint } | null) => info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}` : "missing";
 const statOf = (target: string) => lstat(target, { bigint: true }).catch(() => null);
 
@@ -131,25 +132,33 @@ class Layer implements StoreReads {
 
   // The stamp of the store's HEAD, its branch's ref, and the packed refs, by lstat, reading the HEAD file only when it changed,
   // in the Git directory that .git is or that a gitdir file there names, as in a worktree or submodule;
-  // null while HEAD is unknown, such as a link, a special file, or a file too large to be Git's, which is never opened;
-  // with it, the path of the branch's loose ref file in the common Git directory, or null when HEAD is detached or unknown.
-  async #gitStamp(): Promise<{ git: string | null; refFile: string | null }> {
-    const unknown = (git: string | null) => ({ git, refFile: null });
+  // unknown while HEAD cannot be read safely, such as a link, a special file, or a file too large to be Git's, which is never opened;
+  // with a known HEAD, the path of the branch's loose ref file in the common Git directory, or null when HEAD is detached.
+  // A repository whose refs live in a reftable keeps HEAD naming no branch and moves its refs by replacing tables.list, so that file is stamped too.
+  async #gitStamp(): Promise<GitStamp> {
+    const looked: string[] = [];
+    const lookAt = async (target: string) => {
+      const info = await statOf(target);
+      looked.push(`${target}:${bigStamp(info)}`);
+      return info;
+    };
+    const unknown = (): GitStamp => ({ git: `unknown|${looked.join("|")}`, known: false, refFile: null });
     const dot = path.join(this.base, ".git");
-    const dotInfo = await statOf(dot);
-    if (!dotInfo) return unknown("missing");
+    const dotInfo = await lookAt(dot);
+    if (!dotInfo) return { git: "missing", known: true, refFile: null };
     const dir = dotInfo.isDirectory() ? dot : dotInfo.isFile() ? await gitDirOf(this.base, dot, "gitdir") : null;
-    if (dir === null) return unknown(null);
+    if (dir === null) return unknown();
     // A worktree keeps its HEAD in its own Git directory and its branches in the common one.
-    const common = dir === dot ? dot : (await statOf(path.join(dir, "commondir")) ? await gitDirOf(dir, path.join(dir, "commondir"), null) : dir);
-    if (common === null) return unknown(null);
-    const headInfo = await statOf(path.join(dir, "HEAD"));
-    if (!headInfo) return unknown("missing");
-    if (!headInfo.isFile() || headInfo.size > BigInt(GIT_FILE_BOUND)) return unknown(null);
+    const commondir = path.join(dir, "commondir");
+    const common = dir === dot ? dot : (await lookAt(commondir) ? await gitDirOf(dir, commondir, null) : dir);
+    if (common === null) return unknown();
+    const headInfo = await lookAt(path.join(dir, "HEAD"));
+    if (!headInfo) return { git: "missing", known: true, refFile: null };
+    if (!headInfo.isFile() || headInfo.size > BigInt(GIT_FILE_BOUND)) return unknown();
     const headStamp = `${dir}:${bigStamp(headInfo)}`;
     if (this.#headFile?.stamp !== headStamp) {
       const text = await readGitFile(path.join(dir, "HEAD"));
-      if (text === null) return unknown(null);
+      if (text === null) return unknown();
       const ref = /^ref: (refs\/[^\s]+)\s*$/.exec(text)?.[1] ?? null;
       this.#headFile = { stamp: headStamp, ref: ref && !ref.split("/").includes("..") ? ref : null };
     }
@@ -158,12 +167,14 @@ class Layer implements StoreReads {
     const refStamp = refPath ? bigStamp(await statOf(refPath)) : "detached";
     // Only a branch is kept in the common Git directory, so only a branch's file names HEAD's commit; any other ref is asked of Git.
     const refFile = ref?.startsWith("refs/heads/") ? refPath : null;
-    return { git: `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(common, "packed-refs")))}`, refFile };
+    const tables = [common, ...(dir === common ? [] : [dir])].map((folder) => statOf(path.join(folder, "reftable", "tables.list")).then(bigStamp));
+    const reftable = (await Promise.all(tables)).join("|");
+    return { git: `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(common, "packed-refs")))}|${reftable}`, known: true, refFile };
   }
 
   async #stamp(): Promise<Stamp> {
-    const [{ git, refFile }, token] = await Promise.all([this.#gitStamp(), statOf(writeTokenFile(this.base)).then(bigStamp)]);
-    return { git, token, refFile };
+    const [git, token] = await Promise.all([this.#gitStamp(), statOf(writeTokenFile(this.base)).then(bigStamp)]);
+    return { ...git, token };
   }
 
   // The commit that HEAD names: read from the branch's loose ref file when it holds one object id, which Git replaces whole by a rename,
@@ -187,17 +198,27 @@ class Layer implements StoreReads {
   async #check(): Promise<string> {
     const stamp = await this.#stamp();
     const seen = this.#seen;
-    if (seen && seen.git !== null && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
+    if (seen && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
     return this.#queue(async () => {
       // The stamp is taken again in turn, so a check queued behind a sync or another check compares against what that one saw.
       const stamp = await this.#stamp();
       const seen = this.#seen;
-      if (seen && seen.git !== null && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
+      if (seen && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
       // A token that this process wrote itself already moved its revision.
       let moved = seen !== null && seen.token !== stamp.token && stamp.token !== this.#ownToken;
-      if (seen === null || seen.git === null || seen.git !== stamp.git) {
-        // An unknown HEAD is not asked of Git, which would read the same file, and drops every entry.
-        const head = stamp.git === null ? null : await this.#headNow(stamp.refFile);
+      if (!stamp.known) {
+        // An unknown HEAD is not asked of Git, which would read the same file, so nothing tells another process's sync from its write:
+        // every entry goes when HEAD becomes unknown, when the Git entries the layer looked at are replaced, and when another process replaces the write token.
+        if (seen === null || seen.git !== stamp.git || moved) {
+          if (this.#head !== undefined || this.#kept()) {
+            this.#drop(null);
+            for (const listener of dropListeners) { try { listener(this.base, null); } catch {} }
+            moved = true;
+          }
+          this.#head = null;
+        }
+      } else if (seen === null || seen.git !== stamp.git) {
+        const head = await this.#headNow(stamp.refFile);
         if (head !== this.#head || head === null) {
           // At the first look nothing was kept from before it, unless a read ran around the check, whose entries are dropped.
           if (this.#head !== undefined || this.#kept()) {
@@ -225,6 +246,8 @@ class Layer implements StoreReads {
       this.#bump();
       this.#head = undefined;
       this.#seen = null;
+      // The sync replaces the write token too, so another process sees it even where it cannot see the store's HEAD move.
+      this.#replaceToken();
       return Promise.resolve();
     }
     return this.#queue(async () => {
@@ -233,8 +256,9 @@ class Layer implements StoreReads {
       this.#drop(dropped);
       this.#bump();
       this.#head = after;
-      const { git, refFile } = await this.#gitStamp();
-      if (this.#seen) this.#seen = { ...this.#seen, git, refFile };
+      this.#replaceToken();
+      const git = await this.#gitStamp();
+      if (this.#seen) this.#seen = { ...this.#seen, ...git };
     });
   }
 
@@ -284,17 +308,11 @@ class Layer implements StoreReads {
   // Replaces the write token, so every other Prism process on the machine moves its revision at its next check; it never fails.
   // It is written synchronously, so a process that ends right after a write has left its token.
   #replaceToken() {
-    const token = writeTokenFile(this.base);
-    const temporary = `${token}.${PROCESS}.${randomBytes(4).toString("hex")}`;
-    try {
-      mkdirSync(path.dirname(token), { recursive: true });
-      writeFileSync(temporary, `${randomBytes(16).toString("hex")}\n`);
-      // The stamp of the token this process wrote is the one it saw, so its own write does not move its revision a second time.
-      const written = bigStamp(lstatSync(temporary, { bigint: true }));
-      renameSync(temporary, token);
-      this.#ownToken = written;
-      if (this.#seen) this.#seen = { ...this.#seen, token: written };
-    } catch { try { rmSync(temporary, { force: true }); } catch {} }
+    const written = replaceWriteToken(this.base);
+    // The stamp of the token this process wrote is the one it saw, so its own write does not move its revision a second time.
+    if (written === null) return;
+    this.#ownToken = written;
+    if (this.#seen) this.#seen = { ...this.#seen, token: written };
   }
 
   #bump() {
@@ -403,6 +421,23 @@ async function readFile(target: string, name: string, max: number, hash: boolean
   } finally { await handle.close(); }
 }
 
+// Replaces the write token of the store at base and answers the stamp of the token written, or null when it could not; it never fails.
+// It is written synchronously, so a process that ends right after a write has left its token.
+function replaceWriteToken(base: string): string | null {
+  const token = writeTokenFile(base);
+  const temporary = `${token}.${PROCESS}.${randomBytes(4).toString("hex")}`;
+  try {
+    mkdirSync(path.dirname(token), { recursive: true });
+    writeFileSync(temporary, `${randomBytes(16).toString("hex")}\n`);
+    const written = bigStamp(lstatSync(temporary, { bigint: true }));
+    renameSync(temporary, token);
+    return written;
+  } catch {
+    try { rmSync(temporary, { force: true }); } catch {}
+    return null;
+  }
+}
+
 const layers = new Map<string, Layer>();
 
 /** The store read layer of the store whose folder is base, made at its first use and kept in memory only, so a newly started server reads every store file from disk. */
@@ -435,7 +470,9 @@ export function storeFileOf(target: string): { layer: StoreReads; relative: stri
  */
 export function storeSynced(base: string, relatives: string[] | null, heads: { before?: string | null; after?: string | null } = {}): Promise<void> {
   const layer = layers.get(path.resolve(base));
-  return layer ? layer.synced(relatives, heads.before, heads.after) : Promise.resolve();
+  // The sync replaces the write token too, so another process sees it even where it cannot see the store's HEAD move.
+  if (!layer) { replaceWriteToken(base); return Promise.resolve(); }
+  return layer.synced(relatives, heads.before, heads.after);
 }
 
 /** The layer of a store whose folder is base when one is known, or null, so a check of a folder elsewhere makes none. */

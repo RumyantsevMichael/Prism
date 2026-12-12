@@ -71,14 +71,24 @@ test("a read scope checks the stamp once, so a token replaced inside it shows in
 
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" }).toString().trim();
 
-// An unknown HEAD drops every entry at each check, so each check after the first moves the revision.
+// An unknown HEAD keeps the revision and the kept entries while nothing the layer checks has changed.
 async function assertUnknownHead(layer) {
   assert.equal((await layer.file("a.json", 100)).bytes.toString("utf8"), "A");
-  const first = await layer.current();
-  const second = await layer.current();
-  assert.notEqual(second, first, "an unknown HEAD moves the revision at each check");
+  let computed = 0;
+  const revisions = [];
+  for (let scope = 0; scope < 4; scope += 1) {
+    revisions.push(await withStoreReadScope(async () => {
+      await layer.derived("count", () => ++computed);
+      return layer.current();
+    }));
+  }
+  assert.deepEqual(new Set(revisions).size, 1, "an unknown HEAD that stays unknown keeps the revision");
+  assert.equal(computed, 1, "a derived value is computed once over the unchanged store");
   assert.equal((await layer.file("a.json", 100)).bytes.toString("utf8"), "A");
 }
+
+const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../dist/server/workflow/store-reads.mjs");
+const inOtherProcess = (body) => execFileSync(process.execPath, ["--input-type=module", "-e", `const layers = await import(${JSON.stringify(new URL(`file://${dist}`).href)}); ${body}`], { env: process.env });
 
 for (const kind of ["pipe", "link"]) {
   test(`a HEAD that is a ${kind} is never opened, so every read of the store answers at once`, { skip: process.platform === "win32" && "Windows makes neither pipes nor links here" }, async (context) => {
@@ -121,4 +131,54 @@ test("in a store whose .git is a file, as in a worktree, a HEAD that moves drops
   assert.notEqual(await layer.current(), before, "a commit in the worktree moves the revision");
   assert.equal(layer.folders.folders.has(folder), false, "the folder table no longer holds the changed folder");
   assert.equal((await layer.file("d/f", 100)).bytes.toString("utf8"), "2");
+});
+
+test("a store whose HEAD becomes unknown drops every entry once, and again when the HEAD entry or the write token moves", { skip: process.platform === "win32" && "Windows makes no links here" }, async (context) => {
+  const base = await store(context);
+  await mkdir(path.join(base, "d"));
+  await writeFile(path.join(base, "d", "f"), "1");
+  git(base, "init", "-q", "-b", "main");
+  git(base, "add", ".");
+  git(base, "commit", "-q", "-m", "one");
+  const layer = storeReads(base);
+  assert.equal((await layer.file("d/f", 100)).bytes.toString("utf8"), "1");
+  const folder = path.join(base, "d");
+  const known = await layer.current();
+  const head = path.join(base, ".git", "HEAD");
+  await rm(head);
+  await symlink("/dev/zero", head);
+  layer.folders.folders.add(folder);
+  const unknown = await layer.current();
+  assert.notEqual(unknown, known, "HEAD becoming unknown moves the revision");
+  assert.equal(layer.folders.folders.has(folder), false, "and drops every entry");
+  layer.folders.folders.add(folder);
+  assert.equal(await layer.current(), unknown, "an unknown HEAD that stays as it was keeps the revision");
+  assert.equal(layer.folders.folders.has(folder), true, "and the kept entries");
+
+  inOtherProcess(`layers.storeSynced(${JSON.stringify(base)}, null);`);
+  const synced = await layer.current();
+  assert.notEqual(synced, unknown, "another process's sync, which replaces the write token, moves the revision");
+  assert.equal(layer.folders.folders.has(folder), false, "and drops every entry, since an unknown HEAD cannot tell what it changed");
+  layer.folders.folders.add(folder);
+  assert.equal(await layer.current(), synced);
+
+  await rm(head);
+  await symlink("/dev/null", head);
+  const relinked = await layer.current();
+  assert.notEqual(relinked, synced, "a HEAD entry replaced by another moves the revision");
+  assert.equal(layer.folders.folders.has(folder), false);
+  layer.folders.folders.add(folder);
+
+  await layer.write("e.md", "own");
+  const written = await layer.current();
+  assert.equal(layer.folders.folders.has(folder), true, "the layer's own write keeps the entries it did not change");
+  assert.equal(await layer.current(), written, "and moves the revision once");
+});
+
+test("a sync in a process that holds no layer of the store replaces its write token", async (context) => {
+  const base = await store(context);
+  const layer = storeReads(base);
+  const before = await layer.current();
+  inOtherProcess(`await layers.storeSynced(${JSON.stringify(base)}, [], { before: "a", after: "b" });`);
+  assert.notEqual(await layer.current(), before);
 });

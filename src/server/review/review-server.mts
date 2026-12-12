@@ -1,3 +1,4 @@
+import { withAnswerReader } from "../workflow/note-deliveries.mjs";
 import { createServer } from "node:http";
 import { arrangeGroups, GROUP_LIMIT, groupNameOf, joinGroup, openerOf } from "./public/views/tab-groups.js";
 import { randomBytes } from "node:crypto";
@@ -32,7 +33,7 @@ import { shippedCommit, sliceFiles } from "./slice-files.mjs";
 import { branchOwners, ownerKey } from "./code-owners.mjs";
 import { frozenTestFile, verificationLog } from "./verification-view.mjs";
 import { TouchedError, touchedRecords } from "./touched-records.mjs";
-import { applyAction, componentIndexingStatus, listActions, listActionTargets, parseTarget } from "../workflow/actions.mjs";
+import { applyAction, componentIndexingStatus, listActions, listActionTargets, noteTargets, parseTarget } from "../workflow/actions.mjs";
 import { archiveEndedLaunches, archiveLaunch, listLaunches, unarchiveLaunch } from "../session/launched-sessions.mjs";
 import { readRunOptions, runOptionsQuery } from "../session/run-options.mjs";
 import { listAgents, listMentionSessions } from "./agents.mjs";
@@ -851,6 +852,8 @@ const ACTION_STATUS: Record<string, any> = {
   launch_not_running: 409,
   no_host_session: 409,
   choice_not_offered: 409,
+  // A reply or note whose Goes to names a target that Prism does not offer for the session it reaches stores and starts nothing.
+  not_offered: 409,
   invalid_choice: 409,
   supervision_lost: 409,
   stop_timeout: 409,
@@ -2092,6 +2095,14 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
       } catch (error) {
         sendActionError(response, error);
       }
+    } else if (route === "/api/note-targets" && request.method === "GET") {
+      // Where a reply on a note, or a note on an artifact, would go for each agent session it reaches; reading starts nothing and needs no write session.
+      try {
+        const sessions = (url.searchParams.get("sessions") ?? "").split(",").map((item: string) => item.trim()).filter(Boolean);
+        sendJson(response, 200, await noteTargets({ projectRoot, target: url.searchParams.get("target"), sessions, env: actionEnv, workspace: workspace?.settings ?? null }));
+      } catch (error) {
+        sendActionError(response, error);
+      }
     } else if (route === "/api/launches" && request.method === "GET") {
       // Every launched session of this machine that shares this checkout's record store; reading needs no write session.
       sendJson(response, 200, await listLaunches({ projectRoot, env: actionEnv }));
@@ -2173,11 +2184,11 @@ export function createProjectReview({ projectRoot, baseUrl, instance = null, app
           // actionEnv names the application folder where this process records each answer the person gives on the page.
           const result: any = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, env: actionEnv, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
           // A wake changes what the page shows even when its history entry could not be recorded.
-          if (result.applied || result.wake !== undefined) forgetViews();
+          if (result.applied || result.wake !== undefined || result.deliveries !== undefined) forgetViews();
           // A launch, stop, or resume also answers with the launched session it changed, a wake with whether it arrived and any warning that its history entry was not recorded,
           // and an answer or Continue with how the work continued; an approval's or note's artifact stays in the event alone.
           // A project-wide settings change also answers when it takes effect, a check of the workspace settings window its problems, and a save each part's outcome.
-          sendJson(answered, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}) });
+          sendJson(answered, 200, { applied: result.applied, actions: result.actions, ...(result.launch !== undefined ? { launch: result.launch } : {}), ...(result.wake !== undefined ? { wake: result.wake } : {}), ...(result.warnings !== undefined ? { warnings: result.warnings } : {}), ...(result.continuation !== undefined ? { continuation: result.continuation } : {}), ...(result.settings !== undefined ? { settings: result.settings } : {}), ...(result.problems !== undefined ? { problems: result.problems } : {}), ...(result.save !== undefined ? { save: result.save } : {}), ...(result.repository !== undefined ? { repository: result.repository } : {}), ...(result.deliveries !== undefined ? { deliveries: result.deliveries } : {}) });
           if (result.applied) {
             const target = parseTarget(result.applied.target);
             // An approval or a note belongs to no initiative, so its event names its artifact, as Attention's recent changes list it.
@@ -2364,7 +2375,8 @@ export async function startReviewServer(options: any = {}) {
   const prefix = `/session/${token}`;
   let review: any;
   // A request answers a browser, never a tool call, so no store access in it moves a checkout's artifacts, even on a server that a tool call started.
-  const server = createServer((request, response) => outsideToolCall(async () => {
+  // Nor does a request read gates' answers as the session of the tool call that started the server, so a page read never settles a held reply.
+  const server = createServer((request, response) => withAnswerReader(null, () => outsideToolCall(async () => {
     try {
       if (!isTrustedHost(request.headers.host)) {
         send(response, 403, "Unknown host");
@@ -2383,7 +2395,7 @@ export async function startReviewServer(options: any = {}) {
         send(response, 400, error.message);
       }
     }
-  }));
+  })));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port ?? 0, "127.0.0.1", resolve);
