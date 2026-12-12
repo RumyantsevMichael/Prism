@@ -74,24 +74,32 @@ class Layer {
   }
   // The stamp of the store's HEAD, its branch's ref, and the packed refs, by lstat, reading the HEAD file only when it changed,
   // in the Git directory that .git is or that a gitdir file there names, as in a worktree or submodule;
-  // null while HEAD is unknown, such as a link, a special file, or a file too large to be Git's, which is never opened;
-  // with it, the path of the branch's loose ref file in the common Git directory, or null when HEAD is detached or unknown.
+  // unknown while HEAD cannot be read safely, such as a link, a special file, or a file too large to be Git's, which is never opened;
+  // with a known HEAD, the path of the branch's loose ref file in the common Git directory, or null when HEAD is detached.
+  // A repository whose refs live in a reftable keeps HEAD naming no branch and moves its refs by replacing tables.list, so that file is stamped too.
   async #gitStamp() {
-    const unknown = (git) => ({ git, refFile: null });
+    const looked = [];
+    const lookAt = async (target) => {
+      const info = await statOf(target);
+      looked.push(`${target}:${bigStamp(info)}`);
+      return info;
+    };
+    const unknown = () => ({ git: `unknown|${looked.join("|")}`, known: false, refFile: null });
     const dot = path.join(this.base, ".git");
-    const dotInfo = await statOf(dot);
-    if (!dotInfo) return unknown("missing");
+    const dotInfo = await lookAt(dot);
+    if (!dotInfo) return { git: "missing", known: true, refFile: null };
     const dir = dotInfo.isDirectory() ? dot : dotInfo.isFile() ? await gitDirOf(this.base, dot, "gitdir") : null;
-    if (dir === null) return unknown(null);
-    const common = dir === dot ? dot : await statOf(path.join(dir, "commondir")) ? await gitDirOf(dir, path.join(dir, "commondir"), null) : dir;
-    if (common === null) return unknown(null);
-    const headInfo = await statOf(path.join(dir, "HEAD"));
-    if (!headInfo) return unknown("missing");
-    if (!headInfo.isFile() || headInfo.size > BigInt(GIT_FILE_BOUND)) return unknown(null);
+    if (dir === null) return unknown();
+    const commondir = path.join(dir, "commondir");
+    const common = dir === dot ? dot : await lookAt(commondir) ? await gitDirOf(dir, commondir, null) : dir;
+    if (common === null) return unknown();
+    const headInfo = await lookAt(path.join(dir, "HEAD"));
+    if (!headInfo) return { git: "missing", known: true, refFile: null };
+    if (!headInfo.isFile() || headInfo.size > BigInt(GIT_FILE_BOUND)) return unknown();
     const headStamp = `${dir}:${bigStamp(headInfo)}`;
     if (this.#headFile?.stamp !== headStamp) {
       const text = await readGitFile(path.join(dir, "HEAD"));
-      if (text === null) return unknown(null);
+      if (text === null) return unknown();
       const ref2 = /^ref: (refs\/[^\s]+)\s*$/.exec(text)?.[1] ?? null;
       this.#headFile = { stamp: headStamp, ref: ref2 && !ref2.split("/").includes("..") ? ref2 : null };
     }
@@ -99,11 +107,13 @@ class Layer {
     const refPath = ref ? path.join(common, ...ref.split("/")) : null;
     const refStamp = refPath ? bigStamp(await statOf(refPath)) : "detached";
     const refFile = ref?.startsWith("refs/heads/") ? refPath : null;
-    return { git: `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(common, "packed-refs")))}`, refFile };
+    const tables = [common, ...dir === common ? [] : [dir]].map((folder) => statOf(path.join(folder, "reftable", "tables.list")).then(bigStamp));
+    const reftable = (await Promise.all(tables)).join("|");
+    return { git: `${headStamp}|${ref}|${refStamp}|${bigStamp(await statOf(path.join(common, "packed-refs")))}|${reftable}`, known: true, refFile };
   }
   async #stamp() {
-    const [{ git, refFile }, token] = await Promise.all([this.#gitStamp(), statOf(writeTokenFile(this.base)).then(bigStamp)]);
-    return { git, token, refFile };
+    const [git, token] = await Promise.all([this.#gitStamp(), statOf(writeTokenFile(this.base)).then(bigStamp)]);
+    return { ...git, token };
   }
   // The commit that HEAD names: read from the branch's loose ref file when it holds one object id, which Git replaces whole by a rename,
   // so a moved HEAD starts no Git process and sends no request to a running reader; Git is asked for a packed, reftable, or detached HEAD, or a ref file that is not one object id.
@@ -124,14 +134,28 @@ class Layer {
   async #check() {
     const stamp = await this.#stamp();
     const seen = this.#seen;
-    if (seen && seen.git !== null && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
+    if (seen && seen.git === stamp.git && seen.token === stamp.token) return this.revision;
     return this.#queue(async () => {
       const stamp2 = await this.#stamp();
       const seen2 = this.#seen;
-      if (seen2 && seen2.git !== null && seen2.git === stamp2.git && seen2.token === stamp2.token) return this.revision;
+      if (seen2 && seen2.git === stamp2.git && seen2.token === stamp2.token) return this.revision;
       let moved = seen2 !== null && seen2.token !== stamp2.token && stamp2.token !== this.#ownToken;
-      if (seen2 === null || seen2.git === null || seen2.git !== stamp2.git) {
-        const head = stamp2.git === null ? null : await this.#headNow(stamp2.refFile);
+      if (!stamp2.known) {
+        if (seen2 === null || seen2.git !== stamp2.git || moved) {
+          if (this.#head !== void 0 || this.#kept()) {
+            this.#drop(null);
+            for (const listener of dropListeners) {
+              try {
+                listener(this.base, null);
+              } catch {
+              }
+            }
+            moved = true;
+          }
+          this.#head = null;
+        }
+      } else if (seen2 === null || seen2.git !== stamp2.git) {
+        const head = await this.#headNow(stamp2.refFile);
         if (head !== this.#head || head === null) {
           if (this.#head !== void 0 || this.#kept()) {
             const relatives = head === null ? null : await this.#changes(this.#head, head);
@@ -162,6 +186,7 @@ class Layer {
       this.#bump();
       this.#head = void 0;
       this.#seen = null;
+      this.#replaceToken();
       return Promise.resolve();
     }
     return this.#queue(async () => {
@@ -169,8 +194,9 @@ class Layer {
       this.#drop(dropped);
       this.#bump();
       this.#head = after;
-      const { git, refFile } = await this.#gitStamp();
-      if (this.#seen) this.#seen = { ...this.#seen, git, refFile };
+      this.#replaceToken();
+      const git = await this.#gitStamp();
+      if (this.#seen) this.#seen = { ...this.#seen, ...git };
     });
   }
   async file(relative, max, { hash = false } = {}) {
@@ -229,22 +255,10 @@ class Layer {
   // Replaces the write token, so every other Prism process on the machine moves its revision at its next check; it never fails.
   // It is written synchronously, so a process that ends right after a write has left its token.
   #replaceToken() {
-    const token = writeTokenFile(this.base);
-    const temporary = `${token}.${PROCESS}.${randomBytes(4).toString("hex")}`;
-    try {
-      mkdirSync(path.dirname(token), { recursive: true });
-      writeFileSync(temporary, `${randomBytes(16).toString("hex")}
-`);
-      const written = bigStamp(lstatSync(temporary, { bigint: true }));
-      renameSync(temporary, token);
-      this.#ownToken = written;
-      if (this.#seen) this.#seen = { ...this.#seen, token: written };
-    } catch {
-      try {
-        rmSync(temporary, { force: true });
-      } catch {
-      }
-    }
+    const written = replaceWriteToken(this.base);
+    if (written === null) return;
+    this.#ownToken = written;
+    if (this.#seen) this.#seen = { ...this.#seen, token: written };
   }
   #bump() {
     this.#n += 1;
@@ -356,6 +370,24 @@ async function readFile(target, name, max, hash) {
     await handle.close();
   }
 }
+function replaceWriteToken(base) {
+  const token = writeTokenFile(base);
+  const temporary = `${token}.${PROCESS}.${randomBytes(4).toString("hex")}`;
+  try {
+    mkdirSync(path.dirname(token), { recursive: true });
+    writeFileSync(temporary, `${randomBytes(16).toString("hex")}
+`);
+    const written = bigStamp(lstatSync(temporary, { bigint: true }));
+    renameSync(temporary, token);
+    return written;
+  } catch {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+    }
+    return null;
+  }
+}
 const layers = /* @__PURE__ */ new Map();
 function storeReads(base) {
   const key = path.resolve(base);
@@ -377,7 +409,11 @@ function storeFileOf(target) {
 }
 function storeSynced(base, relatives, heads = {}) {
   const layer = layers.get(path.resolve(base));
-  return layer ? layer.synced(relatives, heads.before, heads.after) : Promise.resolve();
+  if (!layer) {
+    replaceWriteToken(base);
+    return Promise.resolve();
+  }
+  return layer.synced(relatives, heads.before, heads.after);
 }
 const knownStoreReads = (base) => layers.get(path.resolve(base)) ?? null;
 function storePathsWritten(targets) {

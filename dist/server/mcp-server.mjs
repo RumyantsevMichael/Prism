@@ -18,10 +18,10 @@ import { storeFormatErrorData, storeFormatMessage } from "./workflow/store-forma
 import { REPOSITORY_REFUSALS } from "./workflow/repository-names.mjs";
 import { runOnceRegistrationSettles } from "./workflow/registration-wait.mjs";
 import { confirmSavedConflicts, markHeldInNamed, releaseSavedConflicts, runGit, takeSavedConflicts } from "./workflow/record-store-sync.mjs";
-import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withClaimAgent } from "./workflow/slice-claims.mjs";
+import { callHarness, callIsMainAgent, callSessionId, claimClient, claimHolder, clientOwnName, configureClaims, harnessName, heldClaims, holderOf, withCallFacts, withCallSession, withCallSessionHolder, withClaimAgent } from "./workflow/slice-claims.mjs";
 import { agreedHarness, codexSessionSeen, harnessLabel } from "./session/agent-harnesses.mjs";
 import { launchHost } from "./session/launched-sessions.mjs";
-import { readAgentModel } from "./session/agent-models.mjs";
+import { readAgentModel, writeAgentModel } from "./session/agent-models.mjs";
 import { planRepositoryContext } from "./repository-intelligence/repository-intelligence.mjs";
 import {
   listRepositoryIntelligenceProviders,
@@ -51,7 +51,7 @@ import { SettingError } from "./workflow/setting-rules.mjs";
 import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
 import { agentHostSettings } from "./review/review-app-client.mjs";
-import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState } from "./workflow/state.mjs";
+import { checkpointPause, effectiveSettings, readCoordinationState, updateCoordinationState, validateCoordinationState, withAnswerNotes } from "./workflow/state.mjs";
 import { historyMarksText, shippedHistory } from "./workflow/shipped-history.mjs";
 import { InitiativeError, claimedByUpdate, getInitiative, initiativeAcknowledgement, initiativeWork, readInitiative, requireClaimedWork, updateInitiative } from "./workflow/initiative.mjs";
 import { RoadmapError, getRoadmap, readRoadmapRecord, roadmapAcknowledgement, updateRoadmap } from "./workflow/roadmap.mjs";
@@ -75,9 +75,9 @@ import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
 import { coordinationResolutions } from "./workflow/gate-resolutions.mjs";
-import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries } from "./workflow/note-deliveries.mjs";
+import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries, withAnswerReader } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
-import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
+import { callAgent, callAgentRole, claimAntigravityCallTicket, currentAntigravityCallTicket, currentCallAgent, toolUseRecorded, withAntigravityCallTicket, withCallAgent } from "./workflow/call-agent.mjs";
 import { recordWaitRequest, waitRequestPending } from "./workflow/gate-wait-requests.mjs";
 import { nativeSemanticRuntime } from "./repository-intelligence/native-semantic-runtime.mjs";
 import { acpLaunch, acpToken, markToolsListed, unmarkToolsListed } from "./session/options-read-marker.mjs";
@@ -151,7 +151,8 @@ async function requestedProjectRoot(argumentsValue) {
   if (hasSuppliedProjectRoot && (typeof argumentsValue.projectRoot !== "string" || !path.isAbsolute(argumentsValue.projectRoot))) {
     throw projectRootRefusal("The projectRoot argument must be an absolute path.");
   }
-  const projectRoot = hasSuppliedProjectRoot ? argumentsValue.projectRoot : hostProjectRoot;
+  const ticketRoot = currentAntigravityCallTicket()?.cwd ?? void 0;
+  const projectRoot = hasSuppliedProjectRoot ? argumentsValue.projectRoot : hostProjectRoot || ticketRoot;
   if (!projectRoot) {
     throw projectRootRefusal("The projectRoot argument is required when the host does not provide a project root.");
   }
@@ -221,11 +222,12 @@ async function requestedGroup(argumentsValue, projectRoot) {
   const host = harnessLabel(await callHarness(projectRoot, null));
   return { group: argumentsValue.group, by: { holder, ...host ? { host } : {}, ...model ? { model } : {} } };
 }
-async function callFacts(meta) {
+async function callFacts(meta, ticket = currentAntigravityCallTicket()) {
   const claudeCode = await toolUseRecorded(meta).catch(() => false) ? "claude-code" : null;
   const session = callSessionId(meta);
   const codex = session && await codexSessionSeen(holderOf(session)).catch(() => false) ? "codex" : null;
-  return { harness: async (root, initiative) => agreedHarness([claudeCode, codex, await launchHost({ projectRoot: root, initiative })]) };
+  const antigravity = ticket ? "antigravity" : null;
+  return { harness: async (root, initiative) => agreedHarness([claudeCode, codex, antigravity, await launchHost({ projectRoot: root, initiative })]) };
 }
 const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in a tab that prism review opens on this or any machine that shares the records, and in the conversation only where Prism reads the review app as unreachable.";
 function reviewContent(url, review) {
@@ -465,11 +467,17 @@ function olderThan(version, minimum) {
   return false;
 }
 function waitUnsupportedReason() {
+  const own = Number(process.env.PRISM_TOOL_TIMEOUT_MS);
+  if (/\bantigravity\b/i.test(clientName ?? "")) {
+    if (!Number.isFinite(own) || own < 6e4) {
+      return "Antigravity requires PRISM_TOOL_TIMEOUT_MS >= 60000 to wait for a user gate in the background.";
+    }
+    return null;
+  }
   if (!BACKGROUND_WAIT_CLIENTS.test(clientName ?? "")) return `The host ${clientName ?? "(unnamed)"} does not move long tool calls to the background.`;
   if (olderThan(clientVersion, FIRST_BACKGROUND_VERSION)) return `Claude Code ${clientVersion} predates background tool calls (2.1.212).`;
   const handoff = Number(process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS ?? DEFAULT_BACKGROUND_MS);
   if (["1", "true"].includes(String(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toLowerCase()) || handoff === 0) return "Background tool calls are disabled in this Claude Code session.";
-  const own = Number(process.env.PRISM_TOOL_TIMEOUT_MS);
   const [variable, timeout] = Number.isFinite(own) && own >= 1e3 ? ["The prism-review server timeout", own] : ["MCP_TOOL_TIMEOUT", Number(process.env.MCP_TOOL_TIMEOUT)];
   if (Number.isFinite(timeout) && timeout > 0 && timeout <= handoff) return `${variable} (${timeout} ms) ends the call before Claude Code moves it to the background (${handoff} ms).`;
   return null;
@@ -575,14 +583,18 @@ async function withRecordStore(projectRoot, value) {
   const recordStore = await recordStoreSummary(projectRoot).catch(() => null);
   return recordStore ? { ...value, recordStore } : value;
 }
-function gateAsker(metadata) {
+function gateAsker(metadata, ticket = currentAntigravityCallTicket()) {
+  const launch = typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
+  if (ticket) {
+    return { harness: "Antigravity", host: "antigravity", sessionId: ticket.rootConversationId, cloud: environmentSessionLink(), launch };
+  }
   const host = clientHost();
   const label = HOSTS.find((entry) => entry.host === host)?.label ?? clientHarness;
   const sessionId = host === "claude-code" ? process.env.CLAUDE_CODE_SESSION_ID?.trim() || null : host === "codex" ? callSessionId(metadata) : null;
-  const launch = typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
   return { harness: label, host, sessionId, cloud: environmentSessionLink(), launch };
 }
 function clientHost() {
+  if (currentAntigravityCallTicket()) return "antigravity";
   const name = (clientName ?? "").toLowerCase();
   const found = HOSTS.find(({ label }) => name.includes(label.split(" ")[0].toLowerCase()));
   return found?.host ?? null;
@@ -612,7 +624,7 @@ async function callStateTool(name, argumentsValue) {
   const input2 = { ...argumentsValue, projectRoot };
   let resultValue;
   if (name === "get_coordination_state") {
-    resultValue = await readCoordinationState(input2);
+    resultValue = await withAnswerNotes(projectRoot, argumentsValue.initiative, await readCoordinationState(input2));
     const ended = resultValue.state ? await coordinationResolutions(projectRoot, argumentsValue.initiative, resultValue.state) : { resolutions: {}, gateKinds: {}, settingResolutions: { autonomy: null } };
     resultValue = { ...resultValue, ...ended, childAgents: childAgents(resultValue) };
     const history = await shippedHistory(projectRoot, argumentsValue.initiative);
@@ -1491,16 +1503,22 @@ input.on("line", async (line) => {
       callsInProgress.add(request.id);
       const meta = request.params?._meta;
       const { name } = request.params ?? {};
-      const argumentsValue = await scopedArguments(request.params?.arguments);
+      const rawArguments = request.params?.arguments && typeof request.params.arguments === "object" ? request.params.arguments : {};
+      const antigravityTicket = !meta?.["claudecode/toolUseId"] && !callSessionId(meta) ? await claimAntigravityCallTicket({ toolName: name, args: rawArguments }).catch(() => null) : null;
+      const argumentsValue = await withAntigravityCallTicket(antigravityTicket, () => scopedArguments(request.params?.arguments));
       callNames.set(request.id, name);
       const started = performance.now(), done = log.doing(`call:${request.id}`, String(name));
       const call = toolCallContext();
-      const value = await withToolCall(call, () => withGateAsker(gateAsker(meta), () => withCallSession(meta, async () => {
+      const value = await withToolCall(call, () => withAntigravityCallTicket(antigravityTicket, () => withGateAsker(gateAsker(meta, antigravityTicket), () => withCallSessionHolder(antigravityTicket?.rootConversationId, () => withCallSession(meta, async () => {
+        if (antigravityTicket && !antigravityTicket.isSubagent && antigravityTicket.modelName) {
+          await writeAgentModel({ holder: holderOf(antigravityTicket.rootConversationId), model: antigravityTicket.modelName }).catch(() => {
+          });
+        }
         const agent = await callAgent(meta).catch(() => void 0);
         const role = await callAgentRole(meta).catch(() => "unknown");
-        const facts = await callFacts(meta);
-        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id))))))));
-      }))).finally(done);
+        const facts = await callFacts(meta, antigravityTicket);
+        return withCallFacts(facts, () => withCallAgent(agent, () => withClaimAgent(role === "main", () => withAnswerReader(claimHolder(), async () => withDeliveredNotes(argumentsValue, await withHeldInNote(argumentsValue, await withStoreFormatNote(argumentsValue, await withPersonChanges(name, argumentsValue, await callToolSettled(name, argumentsValue, meta, request.id)))))))));
+      }))))).finally(done);
       log.debug("tool_call", { tool: name, ms: Math.round(performance.now() - started), ...value?.isError ? { isError: true } : {} });
       const deliveries = value?.structuredContent?.[DELIVERY_HOLD] ?? null;
       let committed = false;

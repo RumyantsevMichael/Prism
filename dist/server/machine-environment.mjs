@@ -21,7 +21,7 @@ function storeGitValue(env) {
   const settings = Object.fromEntries(Object.entries(env).filter(([name, value]) => GIT_SETTING.test(name) && typeof value === "string"));
   return Object.keys(settings).length ? JSON.stringify(settings) : null;
 }
-const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CLAUDE_CONFIG_DIR|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|PRISM_\w+)$/;
+const SESSION_VARIABLE = /^(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_DATA|PLUGIN_DATA|MCP_TOOL_TIMEOUT|CLAUDE_CONFIG_DIR|CODEX_HOME|CODEX_VERSION|CLAUDE_CODE_\w+|ANTIGRAVITY_\w+|DEBOX|DEVBOX|JETSKI_REMOTE_AGENT|JULES_SESSION_ID|PRISM_\w+)$/;
 const CREDENTIAL_VARIABLE = /(?:_TOKEN|_KEY|_PAT|_PWD|_PASSWD|_AUTH)$|SECRET|PASSWORD|PASSPHRASE|APIKEY|CREDENTIAL/i;
 function helloVariable(name) {
   return SESSION_VARIABLE.test(name) && !/^(?:PRISM_REVIEW_APP|PRISM_REVIEW_APP_DIR|PRISM_APART_DIR)$/.test(name) && !CREDENTIAL_VARIABLE.test(name);

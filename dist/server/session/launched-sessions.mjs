@@ -144,7 +144,7 @@ const RECORDED_CHOICE_INVALID = "The session's recorded model choice is not one 
 async function startLaunch({ projectRoot, initiative, host, coordinator = null, answeredGate = null, env = process.env }) {
   if (answeredGate !== null && !ANSWERED_GATE_PATTERN.test(answeredGate)) throw refuse("invalid_gate", "The answered gate is not a gate id that Prism records.");
   const definition = hostDefinition(host, env);
-  if (!definition) throw refuse("unknown_host", `Prism cannot launch ${String(host)}: the hosts are claude-code, codex, and the ACP agents that this computer offers.`);
+  if (!definition) throw refuse("unknown_host", `Prism cannot launch ${String(host)}: the hosts are claude-code, codex, antigravity, and the ACP agents that this computer offers.`);
   const choice = checkedCoordinator(coordinator);
   if (!choice) throw refuse("invalid_choice", INVALID_CHOICE);
   const checkout = await realpath(projectRoot);
@@ -153,6 +153,7 @@ async function startLaunch({ projectRoot, initiative, host, coordinator = null, 
 }
 async function startMigrationLaunch({ projectRoot, migrationRun, host, coordinator = null, access = "read-only", env = process.env }) {
   if (!hostDefinition(host)) throw refuse("unknown_host", `Prism cannot launch ${String(host)}: the hosts are claude-code and codex.`);
+  if (host === "antigravity") throw refuse("unknown_host", "Antigravity does not support read-only format migration runs yet.");
   const choice = checkedCoordinator(coordinator);
   if (!choice) throw refuse("invalid_choice", INVALID_CHOICE);
   if (typeof migrationRun !== "string" || !/^run-[0-9a-f]{16}$/.test(migrationRun)) throw refuse("unknown_migration_run", `No format migration run ${String(migrationRun)} exists.`);
@@ -207,9 +208,16 @@ async function installFolders(executable) {
   folders.add(modules >= 0 && parts[modules + 1]?.startsWith("@") ? parts.slice(0, modules + 2).join(path.sep) : path.dirname(real));
   return [...folders];
 }
+async function ensureAntigravityReady(host, env) {
+  if (host !== "antigravity") return;
+  const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+  const plugin = await antigravityPluginStatus(env);
+  if (plugin.state !== "ready") throw refuse("host_unavailable", plugin.reason);
+}
 async function launchSession({ checkout, subject, host, coordinator, access = "full", readRoots = [], answeredGate = null, env }) {
   const resolved = await resolveHost(host, env);
   if (!resolved.available) throw refuse("host_unavailable", resolved.reason);
+  await ensureAntigravityReady(host, env);
   const store = await storeLocation(checkout);
   return withLaunchLock(env, async () => {
     if (await otherRunning(env, { ...subject, store })) throw refuse("launch_running", subjectRunningMessage(subject));
@@ -251,7 +259,7 @@ async function hostSessionRunning(env, hostSessionId, except = null) {
   return (await listLaunchRecords(env)).some(({ record }) => record && record.id !== except && record.hostSessionId === hostSessionId && launchRunning(record, now));
 }
 async function startAskerResume({ checkout: kept, host, hostSessionId, resume, env = process.env }) {
-  if (host !== "claude-code" && host !== "codex") throw refuse("unknown_host", `${hostDefinition(host, env)?.label ?? String(host)} does not let Prism resume a session by its id.`);
+  if (host !== "claude-code" && host !== "codex" && host !== "antigravity") throw refuse("unknown_host", `${hostDefinition(host, env)?.label ?? String(host)} does not let Prism resume a session by its id.`);
   if (!validHostSessionId(hostSessionId)) throw refuse("no_host_session", "Prism kept no session id for it.");
   const asker = askerResumeOf(resume);
   if (!asker) throw refuse("invalid_gate", "The answered gate is not a gate id that Prism records.");
@@ -259,6 +267,7 @@ async function startAskerResume({ checkout: kept, host, hostSessionId, resume, e
   if (!checkout) throw refuse("launch_failed", `The checkout ${kept} of the session that asked no longer exists.`);
   const resolved = await resolveHost(host, env);
   if (!resolved.available) throw refuse("host_unavailable", resolved.reason);
+  await ensureAntigravityReady(host, env);
   const store = await storeLocation(checkout);
   return withLaunchLock(env, async () => {
     if (await otherRunning(env, { initiative: asker.initiative, store })) throw refuse("launch_running", runningMessage(asker.initiative));
@@ -298,6 +307,7 @@ async function resumeLocked(env, folder, id, cause) {
   if (!launchCoordinator(record)) throw refuse("invalid_choice", RECORDED_CHOICE_INVALID);
   const resolved = await resolveHost(record.host, env);
   if (!resolved?.available) throw refuse("host_unavailable", resolved?.reason ?? `Unknown host ${record.host}.`);
+  await ensureAntigravityReady(record.host, env);
   return startRun({ folder, record, env, cause: cause === "gate" ? "gate" : "person" });
 }
 async function resumeLaunch({ id, env = process.env, cause = "person" }) {
@@ -316,7 +326,13 @@ async function resumeRefusal({ id, env = process.env }) {
   if (await hostSessionRunning(env, record.hostSessionId, id)) return ASKER_RUNNING;
   if (!launchCoordinator(record)) return RECORDED_CHOICE_INVALID;
   const resolved = await resolveHost(record.host, env);
-  return resolved?.available ? null : resolved?.reason ?? `Unknown host ${record.host}.`;
+  if (!resolved?.available) return resolved?.reason ?? `Unknown host ${record.host}.`;
+  if (record.host === "antigravity") {
+    const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+    const plugin = await antigravityPluginStatus(env);
+    if (plugin.state !== "ready") return plugin.reason;
+  }
+  return null;
 }
 async function launchRunStatus({ id, env = process.env }) {
   if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return null;
@@ -338,6 +354,10 @@ async function launchEndReason({ id, env = process.env }) {
   const run = record.runs.at(-1);
   const exit = run.exit?.signal ? `signal ${run.exit.signal}` : `exit code ${run.exit?.code ?? "unknown"}`;
   return view.reason ?? (view.state === "stopped" ? `${view.hostLabel} was stopped.` : `${view.hostLabel} ended with ${exit}.`);
+}
+async function launchGone({ id, env = process.env }) {
+  if (typeof id !== "string" || !LAUNCH_ID_PATTERN.test(id)) return false;
+  return !await readLaunchRecord(launchFolder(env, id));
 }
 async function migrationRunRunning({ projectRoot, migrationRun, env = process.env }) {
   const store = await storeLocation(await realpath(projectRoot));
@@ -462,14 +482,14 @@ async function withdrawSessionQuestions({ sessionId, env = process.env }) {
   if (!validHostSessionId(sessionId)) return false;
   let found = false;
   for (const { folder, record } of await listLaunchRecords(env)) {
-    if (!record || record.host !== "claude-code" && record.host !== "codex" || record.hostSessionId !== sessionId) continue;
+    if (!record || record.host !== "claude-code" && record.host !== "codex" && record.host !== "antigravity" || record.hostSessionId !== sessionId) continue;
     found = true;
     await withdrawNoResultGates(folder, record, RUNS_AGAIN);
   }
   return found;
 }
 async function rememberHostGate(record, gate, env) {
-  if (record.host !== "claude-code" && record.host !== "codex" || !validHostSessionId(record.hostSessionId)) return;
+  if (record.host !== "claude-code" && record.host !== "codex" && record.host !== "antigravity" || !validHostSessionId(record.hostSessionId)) return;
   const { noticeDirectory, rememberAskedGates } = await import("../workflow/change-notices.mjs");
   const { holderOf } = await import("../workflow/slice-claims.mjs");
   await rememberAskedGates({ projectRoot: record.checkout, initiative: record.initiative, gateIds: [gate], session: holderOf(record.hostSessionId), directory: noticeDirectory(env) }).catch(() => {
@@ -784,6 +804,7 @@ export {
   initiativeRunning,
   launchContinues,
   launchEndReason,
+  launchGone,
   launchHost,
   launchRunStatus,
   runningMessage as launchRunningMessage,

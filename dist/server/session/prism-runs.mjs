@@ -26,10 +26,11 @@ class PrismRunsError extends Error {
     this.code = code;
   }
 }
+const MIGRATION_HOSTS = /* @__PURE__ */ new Set(["claude-code", "codex"]);
 function storedChoice(value) {
   if (!isRecord(value)) return null;
   const { host, provider = null, model = null, effort = null, typed = false } = value;
-  if (host !== AUTOMATIC && !builtinHost(host)) return null;
+  if (host !== AUTOMATIC && !MIGRATION_HOSTS.has(host)) return null;
   if (!nameOrNull(provider, PROVIDER_PATTERN) || !nameOrNull(model, MODEL_PATTERN) || !nameOrNull(effort, EFFORT_PATTERN) || typeof typed !== "boolean") return null;
   if (typed && model === null) return null;
   if (host === AUTOMATIC && (provider !== null || model !== null || effort !== null)) return null;
@@ -86,7 +87,8 @@ function whyMissing(availability) {
 }
 async function prismRunLaunch({ checkout = null, env = process.env } = {}) {
   void checkout;
-  const [stored, hosts] = await Promise.all([readPrismRunsChoice(env), hostAvailability({ env, acp: false })]);
+  const [stored, allHosts] = await Promise.all([readPrismRunsChoice(env), hostAvailability({ env, acp: false })]);
+  const hosts = allHosts.filter((item) => MIGRATION_HOSTS.has(item.host));
   const first = hosts.find((item) => item.available) ?? null;
   if (!first) return null;
   const fallback = (reason) => ({ host: first.host, coordinator: { ...DEFAULT_RUN }, reason });

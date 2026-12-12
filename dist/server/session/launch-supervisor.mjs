@@ -136,7 +136,7 @@ async function superviseRun({ folder: folder2, cause: cause2, token: token2, env
     });
     const conversation = hostConversation(record.host, {
       permissions,
-      acp: acp && { label: resolved.label, autoMode: acp.autoMode ?? null, env, launch: record.id },
+      acp: acp ? { label: resolved.label, autoMode: acp.autoMode ?? null, env, launch: record.id } : record.host === "antigravity" ? { label: resolved.label, autoMode: null, env, launch: record.id } : null,
       initiative: record.initiative,
       migrationRun: record.migrationRun ?? null,
       access: record.access ?? "full",
@@ -275,7 +275,8 @@ async function superviseRun({ folder: folder2, cause: cause2, token: token2, env
         const kept = keptStderr(stderr, stderrTrimmed, [record.hostSessionId, facts.hostSessionId, facts.agentSessionId]);
         await writeAtomically(path.join(folder2, `run-${number}.stderr`), kept, { mode: 384 }).catch(() => {
         });
-        ending = { normal: acp ? facts.settled && facts.stopReason === "end_turn" : true, lastMessage: facts.lastMessage };
+        const acpMetrics = Boolean(acp) || record.host === "antigravity";
+        ending = { normal: acpMetrics ? facts.settled && facts.stopReason === "end_turn" : true, lastMessage: facts.lastMessage };
         const { markResultCheck } = await import("./launched-sessions.mjs");
         await markResultCheck({ id: record.id, token: token2, env }).catch(() => {
         });
@@ -284,7 +285,7 @@ async function superviseRun({ folder: folder2, cause: cause2, token: token2, env
           const run = current.runs.find((entry) => entry.token === token2);
           if (!run) return;
           const last = lastReasonLine(redactSessionId(kept, current.hostSessionId));
-          Object.assign(run, { endedAt, model: facts.model, exit: { code: code ?? null, signal: signal ?? null }, refusals: facts.refusals, refusalCount: facts.refusalCount, hostError: facts.hostError, failure: facts.failure, stderr: last?.slice(0, STDERR_LINE_MAX) ?? null, ...acp ? { usage: facts.usage, settled: facts.settled, ownToolAllows: facts.ownToolAllows } : {} });
+          Object.assign(run, { endedAt, model: facts.model, exit: { code: code ?? null, signal: signal ?? null }, refusals: facts.refusals, refusalCount: facts.refusalCount, hostError: facts.hostError, failure: facts.failure, stderr: last?.slice(0, STDERR_LINE_MAX) ?? null, ...acpMetrics ? { usage: facts.usage, settled: facts.settled, ownToolAllows: facts.ownToolAllows } : {} });
           if (!run.stopRequestedAt && request) run.stopRequestedAt = new Date(requestTime(request)).toISOString();
         });
         resolve();

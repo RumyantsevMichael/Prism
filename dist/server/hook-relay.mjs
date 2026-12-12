@@ -19,10 +19,93 @@ async function readInput() {
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks).toString("utf8");
 }
+function isAntigravityHookInput(value) {
+  return Boolean(
+    value && typeof value === "object" && !Array.isArray(value) && typeof value.hookEventName === "string" && typeof value.conversationId === "string"
+  );
+}
+function antigravityEventOf(input) {
+  try {
+    const value = JSON.parse(input);
+    return isAntigravityHookInput(value) ? value.hookEventName : null;
+  } catch {
+    return null;
+  }
+}
+function normalizeHookInput(raw) {
+  if (!isAntigravityHookInput(raw)) return raw;
+  const invocationNum = typeof raw.invocationNum === "number" ? raw.invocationNum : null;
+  const hookEventName = raw.hookEventName === "PreInvocation" ? raw.invocationNum === 0 ? "UserPromptSubmit" : "PreInvocation" : raw.hookEventName;
+  const cwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd : Array.isArray(raw.workspacePaths) && typeof raw.workspacePaths[0] === "string" && raw.workspacePaths[0].trim() ? raw.workspacePaths[0] : void 0;
+  const normalized = {
+    ...raw,
+    antigravity: true,
+    antigravity_event: raw.hookEventName,
+    invocation_num: invocationNum,
+    hook_event_name: hookEventName,
+    session_id: raw.conversationId
+  };
+  if (raw.hookEventName === "SessionStart") {
+    normalized.source = typeof raw.source === "string" && raw.source.trim() ? raw.source : "startup";
+  }
+  if (cwd !== void 0) normalized.cwd = cwd;
+  if (typeof raw.lastUserInput === "string") normalized.prompt = raw.lastUserInput;
+  if (raw.toolCall && typeof raw.toolCall === "object") {
+    if (typeof raw.toolCall.name === "string") normalized.tool_name = raw.toolCall.name;
+    if (raw.toolCall.args !== void 0) normalized.tool_input = raw.toolCall.args;
+    if (typeof raw.toolCall.id === "string") normalized.tool_use_id = raw.toolCall.id;
+  }
+  if (Object.hasOwn(raw, "continuationActive")) normalized.stop_hook_active = raw.continuationActive === true;
+  if (typeof raw.modelName === "string" && raw.modelName.trim()) normalized.model = raw.modelName.trim();
+  if (typeof raw.transcriptPath === "string" && raw.transcriptPath.trim()) normalized.transcript_path = raw.transcriptPath;
+  return normalized;
+}
+function formatAntigravityOutput(event, rawText) {
+  let parsed = null;
+  if (rawText && rawText.trim()) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (event === "SessionStart" || event === "PreInvocation" || event === "PostInvocation") {
+    if (Array.isArray(parsed?.injectSteps) && parsed.injectSteps.length > 0) {
+      return `${JSON.stringify({ injectSteps: parsed.injectSteps })}
+`;
+    }
+    const context = typeof parsed?.hookSpecificOutput?.additionalContext === "string" ? parsed.hookSpecificOutput.additionalContext : typeof parsed?.additionalContext === "string" ? parsed.additionalContext : "";
+    if (context.trim()) {
+      return `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] })}
+`;
+    }
+    return "{}\n";
+  }
+  if (event === "PreToolUse") {
+    const decision = parsed?.hookSpecificOutput?.permissionDecision ?? parsed?.decision;
+    if (decision === "deny") {
+      const reason = typeof parsed?.hookSpecificOutput?.permissionDecisionReason === "string" ? parsed.hookSpecificOutput.permissionDecisionReason : typeof parsed?.reason === "string" ? parsed.reason : "";
+      return `${JSON.stringify(reason ? { decision: "deny", reason } : { decision: "deny" })}
+`;
+    }
+    return `${JSON.stringify({ decision: "allow" })}
+`;
+  }
+  if (event === "Stop") {
+    if (parsed?.decision === "block" || parsed?.decision === "continue") {
+      const reason = typeof parsed?.reason === "string" ? parsed.reason : "";
+      return `${JSON.stringify(reason ? { decision: "continue", reason } : { decision: "continue" })}
+`;
+    }
+    return "{}\n";
+  }
+  return "{}\n";
+}
 function eventOf(input) {
   try {
     const value = JSON.parse(input);
-    return typeof value?.hook_event_name === "string" ? value.hook_event_name : null;
+    if (typeof value?.hook_event_name === "string") return value.hook_event_name;
+    return typeof value?.hookEventName === "string" ? value.hookEventName : null;
   } catch {
     return null;
   }
@@ -31,6 +114,7 @@ function hostSessionOf(input) {
   try {
     const value = JSON.parse(input);
     if (typeof value?.session_id === "string" && value.session_id) return value.session_id;
+    if (typeof value?.conversationId === "string" && value.conversationId) return value.conversationId;
   } catch {
   }
   return process.env.CLAUDE_CODE_SESSION_ID || null;
@@ -47,15 +131,20 @@ async function finish(stdout, stderr, exitCode) {
   await written(process.stderr, stderr);
   process.exit(exitCode);
 }
-async function runHookCommand(hook, main) {
-  if (personalContext || reviewAppDisabled()) {
-    await main(process.stdin);
-    return;
-  }
+async function runHookCommand(hook, main, textOf) {
   const input = await readInput();
-  const answer = await relayed(input, [{ hook, args: process.argv.slice(2) }]);
-  if (answer) {
-    await finish(answer.stdout, answer.stderr, answer.exitCode);
+  const agyEvent = antigravityEventOf(input);
+  if (!personalContext && !reviewAppDisabled()) {
+    const answer = await relayed(input, [{ hook, args: process.argv.slice(2) }]);
+    if (answer) {
+      const stdout = agyEvent ? formatAntigravityOutput(agyEvent, answer.stdout) : answer.stdout;
+      await finish(stdout, answer.stderr, answer.exitCode);
+      return;
+    }
+  }
+  if (agyEvent) {
+    const raw = textOf ? await textOf(Readable.from([input])).catch(() => "") : "";
+    await written(process.stdout, formatAntigravityOutput(agyEvent, raw));
     return;
   }
   await main(Readable.from([input]));
@@ -65,7 +154,9 @@ async function runHookGroup(hooks, textOf) {
     const { configureRecordSync } = await import("./workflow/record-store-sync.mjs");
     configureRecordSync({ pullOnRead: false });
     const texts = await Promise.all(hooks.map((hook) => textOf(hook, Readable.from([input2])).catch(() => "")));
-    await finish(joinHookOutputs(texts), "", 0);
+    const joined = joinHookOutputs(texts);
+    const agyEvent = antigravityEventOf(input2);
+    await finish(agyEvent ? formatAntigravityOutput(agyEvent, joined) : joined, "", 0);
   };
   if (personalContext || reviewAppDisabled()) {
     await here(await readInput());
@@ -74,7 +165,9 @@ async function runHookGroup(hooks, textOf) {
   const input = await readInput();
   const answer = await relayed(input, [{ hook: "run-hooks", args: hooks }], hooks.map((hook) => ({ hook, args: [] })));
   if (answer) {
-    await finish(answer.stdout, answer.stderr, answer.exitCode);
+    const agyEvent = antigravityEventOf(input);
+    const stdout = agyEvent ? formatAntigravityOutput(agyEvent, answer.stdout) : answer.stdout;
+    await finish(stdout, answer.stderr, answer.exitCode);
     return;
   }
   await here(input);
@@ -151,6 +244,7 @@ function joinHookOutputs(texts) {
   const contexts = [];
   const blocks = [];
   const denials = [];
+  const injectSteps = [];
   let specific = null;
   for (const object of objects) {
     for (const [key, value] of Object.entries(object)) {
@@ -165,6 +259,8 @@ function joinHookOutputs(texts) {
             if (output.permissionDecision === "deny" && typeof field === "string") denials.push(field);
           } else if (!Object.hasOwn(specific, name)) specific[name] = field;
         }
+      } else if (key === "injectSteps" && Array.isArray(value)) {
+        injectSteps.push(...value);
       } else if (key === "decision") {
         if (value === "block") {
           joined.decision = "block";
@@ -180,13 +276,18 @@ function joinHookOutputs(texts) {
   if (contexts.length) specific.additionalContext = contexts.join("\n\n");
   if (denials.length) specific.permissionDecisionReason = denials.join("\n");
   if (blocks.length) joined.reason = blocks.join("\n");
+  if (injectSteps.length) joined.injectSteps = injectSteps;
   if (specific) joined.hookSpecificOutput = specific;
   return `${JSON.stringify(joined)}
 `;
 }
 export {
+  antigravityEventOf,
   apartLines,
+  formatAntigravityOutput,
+  isAntigravityHookInput,
   joinHookOutputs,
+  normalizeHookInput,
   runHookCommand,
   runHookGroup
 };

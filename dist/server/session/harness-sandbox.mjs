@@ -14,6 +14,7 @@ async function harnessSandbox({ root, facts = {}, env = sessionCommandEnvironmen
   if (env.SANDBOX_RUNTIME === "1" || env.CODEX_SANDBOX) return result("sandboxed", harness, "inherited", !apart);
   if (facts.policy?.sandboxPolicy && typeof facts.policy.sandboxPolicy === "object") return policySandbox(harness, facts.policy.sandboxPolicy);
   if (facts.host === "claude-code") return claudeCodeSandbox(root, harness, env, apart);
+  if (facts.host === "antigravity" || /\bantigravity\b/i.test(harness ?? "")) return result("unknown", harness, "none");
   return result("unknown", harness, "none");
 }
 function policySandbox(harness, sandboxPolicy) {

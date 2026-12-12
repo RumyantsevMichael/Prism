@@ -16,7 +16,7 @@ function quotablePluginRoot(value) {
 }
 function alignmentSentence({ plugin, server, startedBy, pluginRoot }) {
   if (compareReleases(plugin, server) === -1) {
-    return `To align them, update the Prism plugin of this harness to release ${server} and start a new session: in Claude Code run /plugin marketplace update prism and then /plugin update prism@prism, and in Codex run codex plugin marketplace upgrade prism.`;
+    return `To align them, update the Prism plugin of this harness to release ${server} and start a new session: in Claude Code run /plugin marketplace update prism and then /plugin update prism@prism, in Codex run codex plugin marketplace upgrade prism, and in Antigravity update Prism from Settings -> Harnesses or run agy plugin install <path>.`;
   }
   if (startedBy === "desktop") return `To align them, update the Prism desktop app, which started your personal Prism server, to release ${plugin}.`;
   const root = quotablePluginRoot(pluginRoot);

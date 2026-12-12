@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord, readResultMarks } from "../server/session/launch-records.mjs";
 import { runHasResult } from "../server/session/run-result.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
-import { runHookCommand } from "../server/hook-relay.mjs";
+import { normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const TURN_CHECK_REASON = [
   "Prism launched this session headless, so no person reads your reply, and this turn would end without a result.",
@@ -26,7 +26,7 @@ async function readHookInput(input) {
 const ACTIVE_TASK = /* @__PURE__ */ new Set(["running", "pending"]);
 async function keepRunsToAResult({ input = process.stdin, environment = process.env } = {}) {
   try {
-    const hookInput = JSON.parse(await readHookInput(input));
+    const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
     if (!hookInput || typeof hookInput !== "object") return null;
     if (hookInput.hook_event_name && hookInput.hook_event_name !== "Stop") return null;
     const id = environment.PRISM_LAUNCH;
@@ -34,11 +34,15 @@ async function keepRunsToAResult({ input = process.stdin, environment = process.
     const sessionId = hookInput.session_id;
     if (typeof sessionId !== "string" || !sessionId) return null;
     if (hookInput.stop_hook_active === true) return null;
+    if (hookInput.fullyIdle === false) return null;
+    if (typeof hookInput.terminationReason === "string" && hookInput.terminationReason && hookInput.terminationReason !== "NO_TOOL_CALL") {
+      return null;
+    }
     const tasks = Array.isArray(hookInput.background_tasks) ? hookInput.background_tasks : [];
     if (tasks.some((task) => ACTIVE_TASK.has(task?.status))) return null;
     const folder = launchFolder(environment, id);
     const record = await readLaunchRecord(folder);
-    if (!record || record.host !== "claude-code" || record.hostSessionId !== sessionId) return null;
+    if (!record || record.host !== "claude-code" && record.host !== "antigravity" || record.hostSessionId !== sessionId) return null;
     const run = record.runs.at(-1);
     if (!run || typeof run.startedAt !== "string" || typeof record.checkout !== "string" || typeof record.initiative !== "string") return null;
     const marks = await readResultMarks(folder);
@@ -65,7 +69,7 @@ async function main(input) {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("keep-runs-to-a-result", main);
+  await runHookCommand("keep-runs-to-a-result", main, hookText);
 }
 export {
   TURN_CHECK_REASON,

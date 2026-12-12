@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withdrawSessionQuestions } from "../server/session/launched-sessions.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
-import { runHookCommand } from "../server/hook-relay.mjs";
+import { normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 async function readHookInput(input) {
   const chunks = [];
@@ -18,7 +18,7 @@ async function readHookInput(input) {
 }
 async function withdrawLaunchQuestions({ input = process.stdin, environment = process.env } = {}) {
   try {
-    const hookInput = JSON.parse(await readHookInput(input));
+    const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
     if (!hookInput || typeof hookInput !== "object") return null;
     if (hookInput.hook_event_name && hookInput.hook_event_name !== "SessionStart") return null;
     const sessionId = hookInput.session_id;
@@ -43,7 +43,7 @@ async function main(input) {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("withdraw-launch-questions", main);
+  await runHookCommand("withdraw-launch-questions", main, hookText);
 }
 export {
   hookText,

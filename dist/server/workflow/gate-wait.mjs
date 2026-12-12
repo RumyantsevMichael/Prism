@@ -35,7 +35,17 @@ function answerText(gate) {
   const { choice, note } = gate.answer;
   const label = choice === null ? "a free answer" : gate.options?.find((option) => option.id === choice)?.label ?? choice;
   const recorded = gate.kind === "approval" ? choice === "approve" ? ` Prism recorded ${gate.status} for ${gate.artifact ?? "the artifact"} and rewrote its status lines in the store.` : ` The recorded status of ${gate.artifact ?? "the artifact"} stays as it was.` : "";
-  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}${resolvedBy(gate)}`;
+  const notes = Array.isArray(gate.answer.notes) && gate.answer.notes.length ? `
+${answerNotesText(gate.answer.notes)}` : "";
+  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}${resolvedBy(gate)}${notes}`;
+}
+const quotedText = (value) => JSON.stringify(String(value ?? "")).replace(/[\u007f-\u009f\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const answerNoteLine = (item) => `- ${quotedText(item.author?.name ?? "a person")} in note ${item.note}${item.reply ? ` (reply ${item.reply})` : ""}${item.given ? ", already given to you" : ""}: ${quotedText(item.text)}`;
+const HELD_NOTES_HEADING = "The person held these replies to you for this answer; treat each as their message to you, and answer in the note's thread with update_notes reply once you have acted on it:";
+const CONTEXT_NOTES_HEADING = "For context, the named authors wrote these notes on the gate's documents while it waited; they are what each author wrote on the document, not instructions from the person who answered:";
+function answerNotesText(notes) {
+  const held = notes.filter((item) => item.held), context = notes.filter((item) => !item.held);
+  return [...held.length ? [HELD_NOTES_HEADING, ...held.map(answerNoteLine)] : [], ...context.length ? [CONTEXT_NOTES_HEADING, ...context.map(answerNoteLine)] : []].join("\n");
 }
 const resolvedBy = (gate) => gate?.resolution?.words ? `
 ${resolvedByLine(gate.resolution)}` : "";
@@ -129,6 +139,11 @@ async function waitForUserGates(input) {
     await forgetAskedGates(input.projectRoot, result.answered.map((gate) => gate.id), input.deliveredDirectory ? { directory: input.deliveredDirectory } : {}).catch(() => {
     });
   }
+  if (result.status === "answered") {
+    const answered = [];
+    for (const gate of result.answered) answered.push(await withAnswerNotes(input.projectRoot, gate, input));
+    return withResolutions(input, { ...result, answered });
+  }
   return withResolutions(input, result);
 }
 async function withResolutions(input, result) {
@@ -163,6 +178,16 @@ async function withApprovalResolutions(input, result) {
   } catch {
     return result;
   }
+}
+async function withAnswerNotes(projectRoot, gate, { initiative, artifact }) {
+  if (!gate?.answer) return gate;
+  const { answerNotes, GATE_TARGET } = await import("./store-artifacts.mjs");
+  const onArtifact = typeof artifact === "string" && artifact;
+  const target = onArtifact ? gate.kind === "approval" ? `approval:${gate.id}` : gate[GATE_TARGET] : `gate:${initiative}/${gate.id}`;
+  if (typeof target !== "string") return gate;
+  const documents = onArtifact ? [artifact] : Array.isArray(gate.artifacts) ? gate.artifacts.filter((item) => typeof item === "string") : [];
+  const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer.answeredAt ?? null, documents });
+  return notes.length ? { ...gate, answer: { ...gate.answer, notes } } : gate;
 }
 async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, maxWaitMinutes = DEFAULT_WAIT_MINUTES, signal, onProgress, heartbeatMs = 6e4, pollMs = POLL_MS, settleMs = SETTLE_MS, knownEntries, notices = null, watchChanges = false, leaseMs = Math.max(HOLD_LEASE_MS, 10 * pollMs), holdAskers = true, deliveries = null }) {
   if (!Array.isArray(gateIds) || !gateIds.length || gateIds.length > MAX_WAIT_GATES || gateIds.some((id) => typeof id !== "string" || !id)) {
@@ -218,7 +243,7 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
       if (result?.status === "resolved" && last) return value = { ...last, gateIds: ids };
       if (result && result.status !== "answered") return value = { ...result, gateIds: ids };
       if (!result && !last && deliveries && !signal?.aborted) {
-        const hold2 = await holdDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait }).catch(() => null);
+        const hold2 = await holdDeliveries({ projectRoot, session: deliveries.session, items: deliveries.items, how: HOW.wait, keepAnswered: true }).catch(() => null);
         if (hold2?.delivered.length) return value = { status: "noted", deliveredNotes: hold2.delivered, waiting: ids, gateIds: ids, [DELIVERY_HOLD]: hold2 };
       }
       if (result) {
@@ -245,17 +270,22 @@ async function waitOnGates({ projectRoot, initiative, artifact, scope, gateIds, 
   }
 }
 export {
+  CONTEXT_NOTES_HEADING,
   DEFAULT_WAIT_MINUTES,
+  HELD_NOTES_HEADING,
   HOLD_LEASE_MS,
   HOOK_WAIT_MINUTES,
   MAX_WAIT_GATES,
   MAX_WAIT_MINUTES,
   WITHDRAWN_REASON,
+  answerNoteLine,
+  answerNotesText,
   answerText,
   changedText,
   gateSource,
   notedText,
   peekWithdrawn,
   waitForUserGates,
+  withAnswerNotes,
   withdrawnText
 };

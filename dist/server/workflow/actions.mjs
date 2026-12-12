@@ -20,9 +20,9 @@ import { earlierReason, INITIATIVE_SETTINGS, readCoordinationState, recordPerson
 import { recordWorkItemAnswer } from "./work-items.mjs";
 import { recommendedChoice } from "./format-migrations.mjs";
 import { RERUNNABLE, RUN_ID, allRuns, answerMigrationRun, answerRevision, closedReason, continueMigrationRun, failContinuation, followedRun, questionPoints, readRun, rerunMigration, settledRunLaunches, takesAnswers } from "./migration-runs.mjs";
-import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, pendingApprovalGates, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
-import { NOTE_ID } from "./artifact-paths.mjs";
-import { continueDeliveries } from "./note-deliveries.mjs";
+import { ambiguousApprovalMessage, ANSWERED_APPROVAL_KEPT_MS, answerArtifactApproval, answeredApprovalGates, answerStoreQuestion, applyPersonNote, heldGate, pendingApprovalGates, pendingGateAsked, storeArtifactTarget, storeNoteTarget, storeQuestionTarget, withdrawArtifactApproval } from "./store-artifacts.mjs";
+import { locationArtifact, NOTE_ID, scopeFolder } from "./artifact-paths.mjs";
+import { continueSent, heldDeliveries, heldHere, NO_RECORD, rememberHeldHere, sessionAskerKey, storedSessionWorkItem, TEAMMATE_REPLY } from "./note-deliveries.mjs";
 import { readWorkflowConfig } from "./workflow-config.mjs";
 import { readProjectSettings, SETTINGS, storeProjectSettings } from "./project-settings.mjs";
 import { readProjectRecord, writeProjectRecord } from "./project-settings-store.mjs";
@@ -38,8 +38,8 @@ import { answerRequest, launchRequests } from "../session/permission-requests.mj
 import { HOSTS, resolveHost } from "../session/launch-hosts.mjs";
 import { isCloudSessionId, keepGateWake, sendWake, wakePointer } from "../session/cloud-wakes.mjs";
 import { signedInClaudeAccount, thisClaudeAccount } from "../session/claude-account.mjs";
-import { claimContinuation, continuationView, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, waitsOnPerson } from "./gate-continuations.mjs";
-import { answerTargets, gateOwner, presetTarget, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason } from "./answer-targets.mjs";
+import { claimContinuation, continuationView, deliveryContinuationKey, effectiveState, finishContinuation, liveClaim, partyIsHere, readContinuation, restoreContinuation, serializeContinuation, thisMachine, thisParty, waitsOnPerson } from "./gate-continuations.mjs";
+import { answerTargets, gateOwner, presetTarget, REPLY_CONSEQUENCES, TEAMMATE_CONTINUE, TEAMMATE_NOTE, waitingReason, withAnswerTarget } from "./answer-targets.mjs";
 import { personsComputers, readComputers } from "./computers.mjs";
 import { ACP_ID_PATTERN, agentsFolder, isAcpHost, OWN_INTEGRATION_IDS, OWN_INTEGRATION_REASON, readInstalls } from "../session/acp-agents.mjs";
 import { LAUNCH_ID_PATTERN, launchFolder, readLaunchRecord } from "../session/launch-records.mjs";
@@ -50,6 +50,8 @@ import {
   gateOfLaunch,
   hostAvailability,
   initiativeRunning,
+  launchEndReason,
+  launchGone,
   launchRunStatus,
   launchRunningMessage,
   LaunchError,
@@ -86,6 +88,8 @@ const choice = (name, label, options, extra = {}) => field(name, "choice", label
 const choices = (name, label, options, extra = {}) => field(name, "choices", label, { options, ...extra });
 const toggle = (name, label, off, on) => field(name, "toggle", label, { options: [option("off", "Off", off), option("on", "On", on)], required: true });
 const text = (name, label, maxLength, extra = {}) => field(name, "text", label, { maxLength, multiline: false, ...extra });
+const REPLY_ID = /^r-[0-9a-f]{16}$/;
+const HOLDER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const MACHINE_TARGETS = ["machine:prism-runs"];
 function parseTarget(reference) {
   if (typeof reference !== "string") return null;
@@ -103,6 +107,10 @@ function parseTarget(reference) {
   if (match && SCOPE_LABEL.test(match[1]) && NOTE_ID.test(match[3])) return { kind: "note", reference, scope: match[1], location: match[2], note: match[3] };
   match = /^note-gate:([^:]+):([^:#]+)#([^#]+)$/.exec(reference);
   if (match && SCOPE_LABEL.test(match[1]) && QUESTION_GATE_ID.test(match[3])) return { kind: "note-gate", reference, scope: match[1], location: match[2], gate: match[3] };
+  match = /^note-delivery:([^:]+):([^:#]+)#([^#/@]+)(?:\/([^#/@]+))?@([^@]+)$/.exec(reference);
+  if (match && SCOPE_LABEL.test(match[1]) && NOTE_ID.test(match[3]) && (match[4] === void 0 || REPLY_ID.test(match[4])) && HOLDER_ID.test(match[5])) {
+    return { kind: "note-delivery", reference, scope: match[1], location: match[2], note: match[3], reply: match[4] ?? null, session: match[5] };
+  }
   match = /^launch:(.+)$/.exec(reference);
   if (match && LAUNCH_ID_PATTERN.test(match[1])) return { kind: "launch", reference, launch: match[1] };
   match = /^migration-run:(.+)$/.exec(reference);
@@ -161,6 +169,13 @@ async function seenArtifact(projectRoot, parsed) {
     throw storeRefused(error) ? storeRefusal(error) : error;
   });
 }
+function deliveryKey({ scope, below, note, reply, session }) {
+  return deliveryContinuationKey(`note-delivery:${scope}:${below}#${note}${reply === null ? "" : `/${reply}`}@${session}`);
+}
+function belowScopeFolder(scope, location) {
+  const folder = scopeFolder(scope);
+  return folder === "" ? location : location.slice(folder.length + 1);
+}
 async function readTarget(projectRoot, parsed, indexer, state = void 0, env = process.env, checkouts = null, readOptions = null) {
   if (SETTINGS_KINDS.includes(parsed.kind)) return readSettingsTarget(projectRoot, parsed, env);
   if (parsed.kind === "migration-run") {
@@ -184,6 +199,20 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
     if (!found) throw unknownTarget(parsed.reference);
     const person = { name: (await authorOf(projectRoot, { store: true })).name, host: personHost() };
     return { ...parsed, artifact: found, noteRecord: found.note, person };
+  }
+  if (parsed.kind === "note-delivery") {
+    const found = await storeNoteTarget(projectRoot, parsed.scope, parsed.location, parsed.note).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    const written = !found ? null : parsed.reply === null ? found.note : found.note.replies.find((reply) => reply.id === parsed.reply) ?? null;
+    const delivery = written?.author?.type === "person" ? written.deliveries.find((entry2) => entry2.session === parsed.session) ?? null : null;
+    if (!found || !delivery) throw unknownTarget(parsed.reference);
+    const workItem = found.note.author?.type === "agent" && found.note.author.session === parsed.session ? found.note.author.workItem ?? null : null;
+    const entry = await sessionTargetsOf(projectRoot, parsed.session, { workItem, env, readOptions });
+    const continuationRecord = await readContinuation(projectRoot, deliveryKey({ scope: parsed.scope, below: parsed.location, note: parsed.note, reply: parsed.reply, session: parsed.session }));
+    const launchEnded = await startedLaunchEnded(continuationRecord, delivery, env);
+    const held = delivery.state === "pending" && delivery.goesTo?.kind === "with-answer";
+    return { ...parsed, artifact: found, noteRecord: found.note, delivery, entry, workItem, continuationRecord, launchEnded, held };
   }
   if (parsed.kind === "note-gate") {
     const found = await storeQuestionTarget(projectRoot, parsed.scope, parsed.location, parsed.gate).catch((error) => {
@@ -260,6 +289,10 @@ async function readTarget(projectRoot, parsed, indexer, state = void 0, env = pr
     const host = launchHostOf(context);
     if (isAcpHost(host) && context.hosts.find((item) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
       context.launchReport = await context.readOptions({ host, purpose: "coordinator" });
+    } else if (host === "antigravity" && context.hosts.find((item) => item.host === host)?.available && !(context.coordination.exists && !context.coordination.valid)) {
+      const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+      const plugin = await antigravityPluginStatus(env);
+      if (plugin.state !== "ready") context.launchReport = { state: "failed", reason: plugin.reason };
     }
   }
   if (parsed.kind === "slice" && !(record?.slices && Object.hasOwn(record.slices, parsed.slice))) throw unknownTarget(parsed.reference);
@@ -299,7 +332,7 @@ async function askerOf(projectRoot, key, env) {
   const target = targetOf(key);
   const own = read.known && Object.hasOwn(kept, target) ? kept[target] : null;
   const state = await askerState(read, own, env).catch(() => ({ state: "unknown", reason: "Prism cannot tell whether this session is open." }));
-  return { ...state, taken: read.taken, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own };
+  return { ...state, taken: read.taken, known: read.known, harness: read.harness, machine: read.machine, machineId: read.machineId, account: read.account, checkout: read.checkout, cloud: read.cloud, cloudSession: read.cloudSession, cloudAccount: read.cloudAccount, launched: read.launched, kept: own, holder: read.holder };
 }
 async function withContinuationRecord(projectRoot, context, env) {
   const key = gateKey(context);
@@ -346,10 +379,11 @@ function autonomySetBy(context) {
   return setting2 ? { ...setting2, words: settingWords(setting2) } : null;
 }
 const OWN_RUNS_ON_ACP = "Prism's own runs do not run on ACP agents.";
+const OWN_RUNS_ON_ANTIGRAVITY = "Antigravity does not support read-only format migration runs yet.";
 function hostOptions(context, consequence, { ownRuns = false } = {}) {
   const hosts = context.hosts ?? HOSTS.map(({ host, label }) => ({ host, label, available: false, reason: null }));
   return hosts.map(({ host, label, available, reason }) => {
-    const why = ownRuns && isAcpHost(host) ? OWN_RUNS_ON_ACP : available ? null : reason ?? `${label} was not found.`;
+    const why = ownRuns && isAcpHost(host) ? OWN_RUNS_ON_ACP : ownRuns && host === "antigravity" ? OWN_RUNS_ON_ANTIGRAVITY : available ? null : reason ?? `${label} was not found.`;
     return { value: host, label, consequence: consequence(label), reason: why };
   });
 }
@@ -660,6 +694,22 @@ function mentionsInput(value) {
   return parsed.map((item) => ({ kind: item.kind, id: item.id }));
 }
 const mentionsField = () => text("mentions", "Mentions", MENTIONS_INPUT_LIMIT);
+const GOES_TO_INPUT_LIMIT = 8192;
+function goesToInput(value) {
+  if (value === void 0 || value === null || value === "") return {};
+  if (typeof value !== "string" || value.length > GOES_TO_INPUT_LIMIT) throw invalid("goesTo", `A JSON text of at most ${GOES_TO_INPUT_LIMIT} characters.`, "Goes to must be a JSON object of targets.");
+  let parsed;
+  try {
+    parsed = parseStoreJson(value);
+  } catch {
+    parsed = void 0;
+  }
+  if (parsed === null) return {};
+  if (!isRecord(parsed) || !Object.entries(parsed).every(([holder, target]) => HOLDER_ID.test(holder) && typeof target === "string" && target.length <= 200)) {
+    throw invalid("goesTo", "A JSON object from a session's holder id to a Goes to value, or empty for each session's preset.", "Goes to must name a target for each session it reaches.");
+  }
+  return parsed;
+}
 const noteTextField = (label) => text("text", label, NOTE_LIMIT, { required: true, multiline: true });
 const isPerson = (author, person) => author?.type === "person" && person.name !== null && author.name === person.name && author.host === person.host;
 const NOTE_WRITE = {
@@ -725,6 +775,223 @@ const NOTE_REOPEN = noteAction({
   after: () => ({ state: "open" }),
   operation: (_after, context) => ({ op: "set_state", note: context.note, state: "open" })
 });
+const RUNNING_CONSEQUENCE = { waiting: "Goes to the session in its gate wait; nothing starts.", open: "The open session reads it with its next Prism call; nothing starts." };
+const NO_COMPUTER = "Prism cannot name this computer, so it cannot continue the session from here.";
+const LAUNCH_RECORD_GONE = "Prism launched the session, and its launch record is gone from this computer.";
+function replyOwner(asker, here) {
+  if (asker.known && asker.cloud && asker.cloudAccount !== null && here.account !== null && asker.cloudAccount !== here.account) return "teammate";
+  return gateOwner({ known: Boolean(asker.known), machineId: asker.machineId ?? null, account: asker.account ?? null }, here);
+}
+async function sessionTargetsOf(projectRoot, holder, { workItem = null, env = process.env, readOptions = null, document = null }) {
+  const entry = await sessionTargetsWithoutGate(projectRoot, holder, { workItem, env, readOptions });
+  if (!document || entry.owner !== "own" || entry.reason === NO_COMPUTER) return { ...entry, held: null };
+  const asked = await pendingGateAsked(projectRoot, holder, document).catch(() => null);
+  if (!asked) return { ...entry, held: null };
+  const option2 = withAnswerTarget(asked.target, asked.question);
+  return { ...entry, options: [option2, ...entry.options], preset: option2.value, reason: null, held: { value: option2.value, target: asked.target, question: asked.question } };
+}
+async function sessionTargetsWithoutGate(projectRoot, holder, { workItem = null, env = process.env, readOptions = null }) {
+  const asker = await askerOf(projectRoot, sessionAskerKey(holder), env);
+  if (asker.known && asker.holder !== null && asker.holder !== holder) Object.assign(asker, { known: false, kept: null });
+  const machine = await thisMachine(env).catch(() => null);
+  const account = await thisClaudeAccount(env).catch(() => null);
+  const base = { session: holder, owner: "own", running: false, waiting: false, options: [], preset: null, reason: null, asker, context: null };
+  if (!machine) return { ...base, reason: NO_COMPUTER };
+  const owner = replyOwner(asker, { machineId: machine.id, account });
+  if (owner === "teammate") return { ...base, owner, reason: TEAMMATE_REPLY };
+  const self = { id: machine.id, host: machine.host, thisMachine: true };
+  const harness = asker.harness ?? "The session";
+  if (asker.state === "waiting" || asker.state === "open") {
+    const waiting = asker.state === "waiting";
+    const option2 = { value: `now@${machine.id}`, label: waiting ? `${harness} waits on a gate` : `${harness} is open`, consequence: waiting ? RUNNING_CONSEQUENCE.waiting : RUNNING_CONSEQUENCE.open, reason: null, group: "running", kind: "now", machine: self, online: true, seenAt: null, display: `${harness} \xB7 ${waiting ? "waiting" : "open"}`, detail: waiting ? "Reads it in its gate wait" : "Reads it with its next Prism call" };
+    return { ...base, running: true, waiting, options: [option2], preset: option2.value };
+  }
+  const named = workItem ?? asker.kept?.initiative ?? await storedWorkItem(projectRoot, holder);
+  const context = { kind: "note-session", gate: null, gateRecord: { initiative: named }, asker, machine };
+  const c = await continuationOf(projectRoot, context, env, readOptions ?? runOptionsReader(projectRoot, env));
+  context.continuation = c;
+  const computers = await readComputers(projectRoot);
+  const persons = personsComputers(computers, { machineId: machine.id, account });
+  const launchContext = c.launch?.context ?? null;
+  const newSessionHost = launchContext ? hostLabel(launchContext, launchHostOf(launchContext)) : c.hosts.find((item) => item.available)?.label ?? "a session host";
+  const resume = !asker.known || asker.cloud ? null : asker.launched && asker.kept ? asker.kept.launch ? null : LAUNCH_RECORD_GONE : resumeReason(context, c);
+  const options = answerTargets(
+    { known: asker.known, cloud: asker.cloud, cloudAccount: asker.cloudAccount, harness: asker.harness, checkout: asker.checkout, machine: asker.machine, machineId: asker.machineId, account: asker.account, kept: Boolean(asker.kept) },
+    { machine, account, remote: c.remote, wakeReason: wakeReason(context, c), resumeReason: resume, newSessionReason: newSessionReason(c), initiativeReason: initiativeReason(c), newSessionHost },
+    computers,
+    persons,
+    REPLY_CONSEQUENCES
+    // A session whose work item is unknown has nothing for a new session to orchestrate, and a new session names the work item it orchestrates, so the person sees what a press starts.
+  ).filter((option2) => !(named === null && option2.group === "new-session")).map((option2) => option2.group === "new-session" ? { ...option2, consequence: newSessionConsequence(named) } : option2);
+  const preset = presetTarget(options);
+  const reason = preset !== null ? null : options.find((option2) => option2.group === "asker")?.reason ?? (asker.known ? options[0]?.reason ?? NO_RECORD : NO_RECORD);
+  const elsewhere = asker.known && !asker.cloud && !asker.kept && asker.machineId !== machine.id ? asker.machine ?? "another computer" : null;
+  return { ...base, options, preset, reason, context, elsewhere };
+}
+const newSessionConsequence = (workItem) => `Starts a new orchestration session of ${workItem}, which reads your reply.`;
+async function storedWorkItem(projectRoot, holder) {
+  const store = await recordStoreOf(projectRoot).catch(() => null);
+  return store?.external ? storedSessionWorkItem(store.base, holder).catch(() => null) : null;
+}
+const targetsView = (entry) => ({ session: entry.session, owner: entry.owner, running: entry.running, options: entry.options, preset: entry.preset, reason: entry.reason });
+const notOfferedReply = (holder, reason) => fail("not_offered", `Goes to for ${holder}: ${reason}`, { reason });
+function replyGoal(entry, value) {
+  if (entry.owner === "teammate") {
+    if (value !== null) throw notOfferedReply(entry.session, TEAMMATE_REPLY);
+    return { mode: "teammate" };
+  }
+  if (entry.held && (value ?? entry.preset) === entry.held.value) return { mode: "held", value: entry.held.value, gate: entry.held.target, question: entry.held.question };
+  if (entry.running) {
+    const now = entry.options.find((item) => item.group === "running")?.value ?? null;
+    if (value !== null && value !== now) throw notOfferedReply(entry.session, "The session is running, so it reads your reply by itself.");
+    return { mode: "running", waiting: entry.waiting, value: now };
+  }
+  const chosen = value ?? entry.preset;
+  if (chosen === null) return entry.elsewhere ? { mode: "elsewhere", host: entry.elsewhere } : { mode: "none", reason: entry.reason ?? NO_RECORD };
+  const option2 = entry.options.find((item) => item.value === chosen);
+  if (!option2) throw notOfferedReply(entry.session, "Prism does not offer that target for this session.");
+  if (option2.reason !== null) throw notOfferedReply(entry.session, option2.reason);
+  return { mode: "target", option: option2 };
+}
+async function startReplySession(projectRoot, entry, env) {
+  const target = entry?.context?.continuation?.launch?.context;
+  if (!target) throw new Error("The session's work item has no launch on this computer.");
+  const host = launchHostOf(target);
+  const coordinator = await checkedLaunchChoices(target, host);
+  const { launch } = await startLaunch({ projectRoot, initiative: target.initiative, host, coordinator, env });
+  return { initiative: target.initiative, host, launch: typeof launch?.id === "string" ? launch.id : null };
+}
+async function noteTargets({ projectRoot, target, sessions = [], env = process.env, workspace = void 0 }) {
+  if (workspace !== void 0) return workspaceAccess.run(workspace, () => noteTargets({ projectRoot, target, sessions, env }));
+  const parsed = parseTarget(target);
+  if (!parsed || parsed.kind !== "note" && parsed.kind !== "artifact") throw unknownTarget(target);
+  const holders = [];
+  let document;
+  if (parsed.kind === "note") {
+    const found = await storeNoteTarget(projectRoot, parsed.scope, parsed.location, parsed.note).catch((error) => {
+      throw storeRefused(error) ? storeRefusal(error) : error;
+    });
+    if (!found) throw unknownTarget(target);
+    if (found.note.author?.type === "agent") holders.push({ holder: found.note.author.session, workItem: found.note.author.workItem ?? null });
+    document = { location: found.location, path: found.path ?? null };
+  } else {
+    const found = await seenArtifact(projectRoot, parsed);
+    if (!found) throw unknownTarget(target);
+    document = { location: found.location, path: found.path ?? null };
+  }
+  for (const holder of sessions.slice(0, 20)) if (HOLDER_ID.test(holder) && !holders.some((item) => item.holder === holder)) holders.push({ holder, workItem: null });
+  const readOptions = runOptionsReader(projectRoot, env);
+  const entries = [];
+  for (const { holder, workItem } of holders) entries.push(targetsView(await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document })));
+  return { sessions: entries };
+}
+function reachedSessions(definition, read, after) {
+  const holders = [];
+  const author = read.noteRecord?.author;
+  if (definition.id === "note.reply" && author?.type === "agent") holders.push({ holder: author.session, workItem: author.workItem ?? null });
+  for (const mention of after.mentions ?? []) if (mention.kind === "session" && !holders.some((item) => item.holder === mention.id)) holders.push({ holder: mention.id, workItem: null });
+  return holders;
+}
+function noteContinueUnavailable(context) {
+  if (context.delivery.state === "delivered") return "The session already read it.";
+  const continued = deliveryContinued(context.continuationRecord, context.launchEnded);
+  if (continued) return continued;
+  const entry = context.entry;
+  if (entry.owner === "teammate") return "The person whose session it is continues the work.";
+  if (entry.running) return context.held || context.delivery.state === "pending" && context.delivery.reason === TEAMMATE_REPLY ? null : "The session is running, so it reads it by itself.";
+  if (entry.preset === null) return `Nothing continues it from this computer: ${entry.reason ?? NO_RECORD}`;
+  return null;
+}
+function deliveryContinued(record, launchEnded = null) {
+  const state = effectiveState(record);
+  if (state === "claimed") return `${record.machine.host} is continuing it.`;
+  if (state === "started" && launchEnded !== null) return null;
+  if (state === "started" || state === "delivered") return `${record.machine.host} already continued it.`;
+  return null;
+}
+async function startedLaunchEnded(record, delivery, env) {
+  if (effectiveState(record) !== "started" || !record.launch || delivery?.state !== "pending") return null;
+  if (record.machine.id !== (await thisMachine(env).catch(() => null))?.id) return null;
+  const reason = await launchEndReason({ id: record.launch, env }).catch(() => null);
+  if (reason !== null) return reason;
+  return await launchGone({ id: record.launch, env }).catch(() => false) ? LAUNCH_GONE : null;
+}
+const LAUNCH_GONE = "The session that continued it is no longer on this computer.";
+const DELIVERY_CHANGED = "The reply's continuation changed since the page read it; read it again.";
+function finishDelivery(projectRoot, key, claimed, goal, delivery) {
+  const state = delivery?.state === "delivered" ? "delivered" : delivery?.state === "pending" ? "started" : "failed";
+  return finishContinuation(projectRoot, key, claimed, { state, kind: state === "failed" ? null : goal.option.kind, reason: delivery?.reason ?? null, launch: state === "started" ? delivery?.launch ?? null : null }).catch(() => {
+  });
+}
+async function claimDelivery(projectRoot, key, read, option2, env) {
+  const record = read.continuationRecord ?? null;
+  const refused = deliveryContinued(record, read.launchEnded ?? null);
+  if (refused) throw fail("action_unavailable", refused, { reason: refused });
+  const claim = await claimContinuation(projectRoot, key, read.reply ?? read.note, env, { target: { kind: option2.kind, machine: { id: option2.machine.id, host: option2.machine.host } }, expected: record });
+  if (!claim) {
+    const reason = deliveryContinued(await readContinuation(projectRoot, key)) ?? DELIVERY_CHANGED;
+    throw fail("action_unavailable", reason, { reason });
+  }
+  const confirmed = await confirmContinuationClaim(projectRoot, key, claim);
+  if (confirmed === "unreachable") throw fail("action_unavailable", CLAIM_UNREACHABLE, { reason: CLAIM_UNREACHABLE });
+  if (confirmed === "lost") {
+    const reason = deliveryContinued(await readContinuation(projectRoot, key)) ?? "Another computer is continuing it.";
+    throw fail("action_unavailable", reason, { reason });
+  }
+  return claim;
+}
+const NOTE_CONTINUE = {
+  id: "note.continue",
+  kinds: ["note-delivery"],
+  label: (context) => context.held ? "Send now" : "Continue",
+  group: "Notes",
+  effect: "Continues the session that this was sent to on the target that Goes to names: Prism wakes or resumes it, or starts a new orchestration session of its work item.",
+  target: (context) => context.reference,
+  fields: (context) => noteContinueUnavailable(context) === null ? [choice("goesTo", "Goes to", context.entry.options, { required: false, preset: context.entry.preset })] : [],
+  value: () => null,
+  context: () => null,
+  recommended: () => null,
+  confirm: () => null,
+  revision: (context) => context.artifact.revision,
+  unavailable: noteContinueUnavailable,
+  after: (values) => ({ goesTo: values.goesTo ?? null })
+};
+const deliveryTargetOf = (scope, location, delivery) => `note-delivery:${scope.label}:${belowScopeFolder(scope, location)}#${delivery.note}${delivery.reply === null ? "" : `/${delivery.reply}`}@${delivery.session}`;
+async function recordContinued(projectRoot, scope, location, deliveries, goals, env) {
+  const held = deliveries.filter((delivery) => goals.get(delivery.session)?.mode === "held" && delivery.state === "pending");
+  await rememberHeldHere(held.map((delivery) => deliveryTargetOf(scope, location, delivery)), env).catch(() => {
+  });
+  for (const delivery of deliveries) {
+    const goal = goals.get(delivery.session);
+    if (goal?.mode !== "target" || !goal.option.machine?.thisMachine || delivery.state === "not-reached") continue;
+    const key = deliveryKey({ scope: scope.label, below: belowScopeFolder(scope, location), note: delivery.note, reply: delivery.reply, session: delivery.session });
+    const claim = await claimContinuation(projectRoot, key, delivery.reply ?? delivery.note, env, { target: { kind: goal.option.kind, machine: { id: goal.option.machine.id, host: goal.option.machine.host } } }).catch(() => null);
+    if (claim) await finishDelivery(projectRoot, key, claim.record, goal, delivery);
+  }
+}
+async function sendWithdrawnHeld(projectRoot, location, gates, env) {
+  const found = locationArtifact(location);
+  if (!found) return;
+  for (const item of await heldDeliveries(projectRoot, location).catch(() => [])) {
+    if (!gates.has(item.gate) || !await heldHere(deliveryTargetOf(found.scope, location, item), env).catch(() => false)) continue;
+    await sendHeldOn(projectRoot, location, item, env, null).catch(() => false);
+  }
+}
+async function sendHeldOn(projectRoot, location, item, env, readOptions) {
+  const found = locationArtifact(location);
+  if (!found) return false;
+  const scope = found.scope;
+  const key = deliveryKey({ scope: scope.label, below: belowScopeFolder(scope, location), note: item.note, reply: item.reply, session: item.session });
+  return serializeContinuation(projectRoot, key, async () => {
+    const still = (await heldDeliveries(projectRoot, location, item.note)).some((entry2) => entry2.reply === item.reply && entry2.session === item.session);
+    if (!still) return false;
+    const entry = await sessionTargetsOf(projectRoot, item.session, { env, readOptions });
+    const goals = /* @__PURE__ */ new Map([[item.session, replyGoal(entry, null)]]);
+    const deliveries = await continueSent({ projectRoot, location, path: null, sent: [item], goals, by: await thisParty(env), startNewSession: () => startReplySession(projectRoot, entry, env), env });
+    await recordContinued(projectRoot, scope, location, deliveries, goals, env);
+    return true;
+  });
+}
 function roadmapHolds(projectRoot) {
   let ids = null;
   return async (id) => {
@@ -803,7 +1070,7 @@ const LAUNCH_RUN = {
     const host = launchHostOf(context);
     const availability = context.hosts.find((item) => item.host === host);
     if (!availability?.available) return availability?.reason ?? `${hostLabel(context, host)} was not found.`;
-    if (isAcpHost(host) && ["failed", "sign-in"].includes(context.launchReport?.state)) return context.launchReport.reason;
+    if ((isAcpHost(host) || host === "antigravity") && ["failed", "sign-in"].includes(context.launchReport?.state)) return context.launchReport.reason;
     return context.launchRunning ? launchRunningMessage(context.initiative) : null;
   },
   after: () => null,
@@ -917,7 +1184,7 @@ function resumeReason(context, c) {
   if (asker.cloud) return "This is a cloud session; wake it instead.";
   if (!asker.kept) return asker.known ? `The session ran on ${asker.machine ?? "another machine"}; resume it there.` : "Prism kept no session id for it.";
   const host = asker.kept.host;
-  if (host !== "claude-code" && host !== "codex") return `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.`;
+  if (host !== "claude-code" && host !== "codex" && host !== "antigravity") return `${asker.harness ?? "This harness"} does not let Prism resume a session by its id.`;
   if (!asker.kept.sessionId) return "Prism kept no session id for it.";
   if (asker.launched) return LAUNCHED_ASKER;
   if (asker.state === "unknown") return `Prism cannot tell whether the session is open: ${asker.reason}`;
@@ -1782,7 +2049,7 @@ async function applyRepositoryChange({ definition, read, request, entryOf }) {
   const applied = await entryOf({ current: { ...current, value: { repository: name } }, after: null }, read);
   return { applied, actions: [view(definition, read)] };
 }
-const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
+const ACTIONS = [...SETTING_ACTIONS, LAUNCH_RUN, GATE_ANSWER, APPROVAL_ANSWER, QUESTION_ANSWER, GATE_WITHDRAW, APPROVAL_WITHDRAW, QUESTION_WITHDRAW, GATE_CONTINUE, MIGRATION_RUN_ANSWER, MIGRATION_RUN_ACCEPT, MIGRATION_RUN_RERUN, NOTE_WRITE, NOTE_REPLY, NOTE_EDIT, NOTE_ADDRESS, NOTE_REOPEN, NOTE_CONTINUE, INDEX_REBUILD, LAUNCH_STOP, LAUNCH_RESUME, LAUNCH_PERMISSION, AGENT_INSTALL, AGENT_UPDATE, AGENT_REMOVE, MACHINE_PRISM_RUNS, SETTINGS_SET, SETTINGS_CHECK, SETTINGS_SAVE, REPOSITORY_ADD, REPOSITORY_REMOVE];
 const actionEffect = (id) => ACTIONS.find((definition) => definition.id === id)?.effect ?? null;
 function view(definition, context) {
   const reason = context.shipped && !definition.ownsShipped ? shippedActionReason(context.shipped) : definition.unavailable(context);
@@ -1944,9 +2211,17 @@ async function applyAction(request) {
     return workspaceAccess.run(workspace, () => applyAction(rest));
   }
   const parsed = parseTarget(request.target);
+  if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && request.action === "gate.withdraw") {
+    const gate = await heldGate(request.projectRoot, parsed.reference).catch(() => null);
+    const result = await applyActionNow(request);
+    const gates = /* @__PURE__ */ new Set([parsed.reference, ...gate ? [gate.target] : []]);
+    for (const location of gate?.documents ?? []) await sendWithdrawnHeld(request.projectRoot, location, gates, request.env ?? process.env);
+    return result;
+  }
   if (parsed && (parsed.kind === "gate" || parsed.kind === "approval" || parsed.kind === "note-gate") && (request.action === "gate.answer" || request.action === "gate.continue")) {
     return serializeContinuation(request.projectRoot, gateKey(parsed), () => applyActionNow(request));
   }
+  if (parsed?.kind === "note-delivery") return serializeContinuation(request.projectRoot, deliveryKey({ scope: parsed.scope, below: parsed.location, note: parsed.note, reply: parsed.reply, session: parsed.session }), () => applyActionNow(request));
   return applyActionNow(request);
 }
 async function applyActionNow({ projectRoot, target, action, input, revision, confirmed, via = "review-app", indexer = prismIndexer, env = process.env, checkouts = null }) {
@@ -1971,10 +2246,37 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   });
   if (definition.settings) return applySettingsAction({ projectRoot, parsed, definition, read, request, entryOf, env });
   if (definition.launch) return applyLaunchAction({ projectRoot, definition, context: read, request, entryOf, env, target, indexer, checkouts });
+  if (parsed.kind === "note-delivery") {
+    const checked = await check(definition, read, request);
+    const goal2 = replyGoal(read.entry, checked.values.goesTo ?? null);
+    const key = deliveryKey({ scope: parsed.scope, below: parsed.location, note: parsed.note, reply: parsed.reply, session: parsed.session });
+    const claim2 = goal2.mode === "target" && goal2.option.machine?.thisMachine ? await claimDelivery(projectRoot, key, read, goal2.option, env) : null;
+    let deliveries2;
+    try {
+      deliveries2 = await continueSent({
+        projectRoot,
+        location: read.artifact.location,
+        path: read.artifact.path,
+        sent: [{ note: parsed.note, reply: parsed.reply, session: parsed.session }],
+        goals: /* @__PURE__ */ new Map([[parsed.session, goal2]]),
+        by: await thisParty(env),
+        startNewSession: () => startReplySession(projectRoot, read.entry, env),
+        env
+      });
+    } catch (error) {
+      if (claim2) await restoreContinuation(projectRoot, key, claim2.record, claim2.previous).catch(() => {
+      });
+      throw error;
+    }
+    if (claim2) await finishDelivery(projectRoot, key, claim2.record, goal2, deliveries2[0]);
+    const actions2 = await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
+    return { applied: null, actions: actions2, artifact: { path: read.artifact.path, scope: read.artifact.scope }, deliveries: deliveries2 };
+  }
   let applied = null;
   let claim = null;
   let goal = null;
   let stored = null;
+  let deliveries = null;
   if (parsed.kind === "approval") {
     if (read.ambiguous) throw fail("approval_ambiguous", read.ambiguous, { reason: read.ambiguous });
     const checked = await check(definition, read, request);
@@ -2037,11 +2339,25 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
     const actions2 = withdrawn ? [] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
     return { applied, actions: actions2, artifact: { path: read.gateRecord.artifact.path, scope: read.gateRecord.artifact.scope }, note: recorded.note, ...withdrawn ? {} : { launch: continued2?.launch ?? null, continuation: continued2?.continuation ?? null } };
   } else if (parsed.kind === "artifact" || parsed.kind === "note") {
-    const checked = await check(definition, read, request);
+    const takesGoesTo = definition.id === "note.reply" || definition.id === "note.write";
+    const { goesTo: goesToRaw, ...fieldInput } = takesGoesTo && isRecord(input) ? input : { goesTo: void 0, ...isRecord(input) ? input : {} };
+    const checked = await check(definition, read, takesGoesTo && isRecord(input) ? { ...request, input: fieldInput } : request);
     applied = await entryOf(checked, read);
     if (!applied.by.name) throw fail("author_unknown", "Git names no user.name for this checkout, so the note cannot record who wrote it; set one with git config user.name and write again.");
     const { artifact } = read;
     const author = { type: "person", name: applied.by.name, host: personHost() };
+    const entries = /* @__PURE__ */ new Map();
+    const goals = /* @__PURE__ */ new Map();
+    if (definition.id === "note.reply" || definition.id === "note.write") {
+      const chosen = goesToInput(goesToRaw);
+      const reached = reachedSessions(definition, read, checked.after);
+      for (const holder of Object.keys(chosen)) if (!reached.some((item) => item.holder === holder)) throw notOfferedReply(holder, "The note does not reach that session.");
+      for (const { holder, workItem } of reached) {
+        const entry2 = await sessionTargetsOf(projectRoot, holder, { workItem, env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
+        entries.set(holder, entry2);
+        goals.set(holder, replyGoal(entry2, chosen[holder] ?? null));
+      }
+    }
     const written = await applyPersonNote(projectRoot, {
       location: artifact.location,
       label: artifact.scope.label,
@@ -2058,7 +2374,25 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
       throw storeRefused(error) ? storeRefusal(error) : error;
     });
     stored = written.results[0];
-    if (written.deliveries?.sent.length) continueDeliveries({ projectRoot, location: written.deliveries.location, path: written.deliveries.path, sent: written.deliveries.sent, env });
+    if (written.deliveries?.sent.length) {
+      for (const { session } of written.deliveries.sent) {
+        if (goals.has(session)) continue;
+        const entry2 = await sessionTargetsOf(projectRoot, session, { env, readOptions, document: { location: artifact.location, path: artifact.path ?? null } });
+        entries.set(session, entry2);
+        goals.set(session, replyGoal(entry2, null));
+      }
+      deliveries = await continueSent({
+        projectRoot,
+        location: written.deliveries.location,
+        path: written.deliveries.path,
+        sent: written.deliveries.sent,
+        goals,
+        by: await thisParty(env),
+        startNewSession: (session) => startReplySession(projectRoot, entries.get(session), env),
+        env
+      });
+      await recordContinued(projectRoot, artifact.scope, written.deliveries.location, deliveries, goals, env);
+    }
     const { initiative: _initiative, artifact: _artifact, ...entry } = written.applied;
     applied = entry;
   } else if (parsed.kind === "migration-run") {
@@ -2149,7 +2483,7 @@ async function applyActionNow({ projectRoot, target, action, input, revision, co
   }
   if (parsed.kind === "artifact" || parsed.kind === "note") {
     const actions2 = parsed.kind === "artifact" ? [view(definition, read)] : await listActions({ projectRoot, target, indexer, env, checkouts }).then((listed) => listed.actions, () => []);
-    return { applied, actions: actions2, artifact: { path: read.artifact.path, ...read.artifact.path === null ? { location: read.artifact.location } : {}, scope: read.artifact.scope }, note: stored.note };
+    return { applied, actions: actions2, artifact: { path: read.artifact.path, ...read.artifact.path === null ? { location: read.artifact.location } : {}, scope: read.artifact.scope }, note: stored.note, ...deliveries ? { deliveries } : {} };
   }
   if (definition.id === "gate.withdraw") return { applied, actions: [] };
   const actions = (await listActions({ projectRoot, target, indexer, env, checkouts })).actions;
@@ -2265,6 +2599,7 @@ export {
   goalRunsHere,
   listActionTargets,
   listActions,
+  noteTargets,
   parseTarget,
   prismIndexer,
   wakeHistoryWarning

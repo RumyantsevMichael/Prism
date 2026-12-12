@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pluginPath } from "../../plugin-root.mjs";
-import { EFFORT_PATTERN, HOST_REQUEST_REFUSAL, LAUNCH_NOTE, lineSplitter, MODEL_PATTERN, strippedEnvironment, validHostSessionId } from "../launch-hosts.mjs";
+import { askerLaterText, askerResumeText, EFFORT_PATTERN, HOST_REQUEST_REFUSAL, LAUNCH_NOTE, lineSplitter, MODEL_PATTERN, strippedEnvironment, validHostSessionId } from "../launch-hosts.mjs";
 import { acpLaunchArgument, acpTokenArgument, newAcpToken, toolsListed } from "../options-read-marker.mjs";
 const ACP_PROTOCOL_VERSION = 1;
 const AUTH_REQUIRED_CODE = -32e3;
@@ -215,6 +215,7 @@ function addsToName(name, description) {
 }
 async function readAcpOptions(definition, { checkout, env, model = null, timeoutMs }) {
   const { label } = definition;
+  const pluginBacked = definition.pluginBacked === true;
   const deadline = Date.now() + timeoutMs;
   const token = newAcpToken();
   const client = acpClient({
@@ -244,15 +245,17 @@ async function readAcpOptions(definition, { checkout, env, model = null, timeout
     canClose = isObject(initialized?.agentCapabilities?.sessionCapabilities?.close);
     let opened;
     try {
-      opened = await within(client.request("session/new", { cwd: checkout, mcpServers: [prismMcpServer({ env, token, optionsRead: true })] }));
+      opened = await within(client.request("session/new", { cwd: checkout, mcpServers: pluginBacked ? [] : [prismMcpServer({ env, token, optionsRead: true })] }));
     } catch (error) {
       if (error instanceof AcpError && error.code === AUTH_REQUIRED_CODE && !timedOut) return { state: "sign-in", reason: acpReasons.signIn(label, initialized?.authMethods) };
       throw error;
     }
     sessionId = typeof opened?.sessionId === "string" && opened.sessionId ? opened.sessionId : null;
     if (!sessionId) return { state: "failed", message: "it named no session" };
-    const listed = await toolsListed({ env, token, deadline, stopped: () => client.hasExited() });
-    if (!listed) return { state: "failed", reason: acpReasons.noTools(label) };
+    if (!pluginBacked) {
+      const listed = await toolsListed({ env, token, deadline, stopped: () => client.hasExited() });
+      if (!listed) return { state: "failed", reason: acpReasons.noTools(label) };
+    }
     let options = opened.configOptions;
     const before = acpConfigChoices(options);
     if (model !== null && before.model?.values.some((entry) => entry.value === model)) {
@@ -333,13 +336,13 @@ function prismToolAllow(params, tools, known = {}) {
   const title = typeof sent.title === "string" ? sent.title : typeof known.title === "string" ? known.title : "";
   const rawInput = isSet(sent.rawInput) ? sent.rawInput : known.rawInput;
   if (isSet(rawInput) && !isObject(rawInput)) return null;
-  const match = /^(?:mcp__prism__|prism(?:\/|__|\.|:))([A-Za-z0-9_-]+)$/.exec(title.trim());
+  const match = /^(?:mcp__prism__|mcp__prism-review__|mcp_prism_prism-review_|mcp_prism-review_|prism_prism-review(?:\/|__|\.|:)|prism-review(?:\/|__|\.|:)|prism(?:\/|__|\.|:))([A-Za-z0-9_-]+)$/.exec(title.trim());
   if (!match || !tools.has(match[1])) return null;
   const allow = (Array.isArray(values.options) ? values.options : []).find((option) => isObject(option) && option.kind === "allow_once" && typeof option.optionId === "string" && option.optionId);
   return allow ? { outcome: { outcome: "selected", optionId: allow.optionId } } : null;
 }
 function acpConversation(options) {
-  const { label, initiative, checkout, hostSessionId, resume, coordinator, answeredGate = null, env, launch, facts, write, close, cut } = options;
+  const { label, pluginBacked = false, initiative, checkout, hostSessionId, resume, coordinator, answeredGate = null, asker = null, askerAnswered = true, pluginTools = null, env, launch, facts, write, close, cut } = options;
   const pending = /* @__PURE__ */ new Map();
   const toolCalls = /* @__PURE__ */ new Map();
   let prismTools = /* @__PURE__ */ new Set();
@@ -408,6 +411,17 @@ function acpConversation(options) {
     void awaitTools();
   };
   const awaitTools = async () => {
+    if (pluginBacked) {
+      prismTools = pluginTools ?? new Set((await import("../../mcp-tools.mjs")).tools.map((tool) => tool.name));
+      if (stopAsked || !options.inputOpen()) {
+        close();
+        return;
+      }
+      const promptText = asker ? askerAnswered !== false ? askerResumeText(asker) : asker.initiative !== null ? `/orchestrate ${asker.initiative}` : askerLaterText(asker, "/") : `/orchestrate ${initiative}${answeredGate === null ? "" : ` answered-gate ${answeredGate}`}`;
+      prompting = true;
+      request("session/prompt", { sessionId, prompt: [{ type: "text", text: promptText }, { type: "text", text: LAUNCH_NOTE }] });
+      return;
+    }
     const listed = await toolsListed({ env, token, deadline: Date.now() + TOOLS_WAIT_MS, stopped: () => stopAsked || !options.inputOpen() });
     if (stopAsked || !options.inputOpen()) {
       close();
@@ -456,8 +470,9 @@ function acpConversation(options) {
       canResume = isObject(capabilities.sessionCapabilities?.resume);
       canLoad = capabilities.loadSession === true;
       authMethods = result?.authMethods;
+      const mcpServers = pluginBacked ? [] : [server()];
       if (!resume) {
-        request("session/new", { cwd: checkout, mcpServers: [server()] });
+        request("session/new", { cwd: checkout, mcpServers });
         return;
       }
       if (!validHostSessionId(hostSessionId)) {
@@ -468,7 +483,7 @@ function acpConversation(options) {
         fail(acpRunReasons.noResume(label));
         return;
       }
-      request(canResume ? "session/resume" : "session/load", { sessionId: hostSessionId, cwd: checkout, mcpServers: [server()] });
+      request(canResume ? "session/resume" : "session/load", { sessionId: hostSessionId, cwd: checkout, mcpServers });
       return;
     }
     if (method === "session/new" || method === "session/resume" || method === "session/load") {
@@ -537,7 +552,7 @@ function acpConversation(options) {
         pending.delete(message.id);
         if (message.error !== void 0 && message.error !== null) {
           if (method === "session/prompt") promptDone = true;
-          if (method === "session/new" && message.error?.code === AUTH_REQUIRED_CODE) {
+          if ((method === "session/new" || method === "session/resume" || method === "session/load") && message.error?.code === AUTH_REQUIRED_CODE) {
             fail(acpReasons.signIn(label, authMethods));
             return;
           }

@@ -26,7 +26,7 @@ import {
 import { recordFinishedRuns } from "../server/session/run-records.mjs";
 import { readWorkflowConfig, runStatisticsCollection } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
-import { runHookCommand } from "../server/hook-relay.mjs";
+import { normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const DEFAULT_USAGE_READ_BUDGET_MS = 1500;
 const FINALIZATION_BUDGET_MS = 2500;
@@ -508,7 +508,7 @@ function createSessionTraceNormalizer({
       const rawHookDirectory = nonemptyString(hookInput.cwd) ?? nonemptyString(hookInput.project_root);
       const codexMarker = hasCodexMarker(hookInput, environment);
       let transcriptMetadata = null;
-      if (nonemptyString(hookInput.transcript_path)) {
+      if (!hookInput.antigravity && nonemptyString(hookInput.transcript_path)) {
         try {
           transcriptMetadata = await inspectCodexTranscript({
             transcriptPath: hookInput.transcript_path,
@@ -825,7 +825,7 @@ async function recordSessionTrace({
   try {
     const inputText = await readHookInput(input);
     const parsedHookInput = JSON.parse(inputText);
-    const hookInput = parsedHookInput;
+    const hookInput = normalizeHookInput(parsedHookInput);
     const normalize = typeof normalizer === "function" ? normalizer : normalizer?.normalize?.bind(normalizer);
     if (typeof normalize !== "function" || typeof storeEvent !== "function") {
       return { status: "ignored", reasonCode: SESSION_TRACE_REASON.INVALID_EVENT };
@@ -897,7 +897,7 @@ async function main(input) {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("record-session-trace", main);
+  await runHookCommand("record-session-trace", main, hookText);
 }
 export {
   createSessionTraceNormalizer,

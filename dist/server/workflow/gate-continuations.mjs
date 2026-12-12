@@ -1,5 +1,5 @@
 // Generated from src/server/workflow/gate-continuations.mts by scripts/native-build/compile.mjs.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { reviewAppDirectory } from "../review/review-app-discovery.mjs";
@@ -12,6 +12,7 @@ const SCHEMA_VERSION = 1;
 const MACHINE_FILE = "machine.json";
 const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
 const NONCE = /^[0-9a-f]{32}$/;
+const LAUNCH_ID = /^launch-[0-9a-f]{16}$/;
 const LOCK_TIMEOUT_MS = 5e3;
 const REASON_MAX = 600;
 const CLAIM_LIVE_MS = 10 * 60 * 1e3;
@@ -70,7 +71,7 @@ async function readContinuation(projectRoot, key) {
     if (!validRecord(value, targetOf(key))) return null;
     const machine = { id: value.machine.id, host: value.machine.host };
     const raw = value;
-    return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine) };
+    return { schemaVersion: 1, gate: value.gate, answer: value.answer, state: value.state, kind: value.kind, reason: value.reason, at: value.at, machine, nonce: value.nonce, target: targetFrom(raw.target), answeredBy: partyFrom(raw.answeredBy, machine), sentBy: partyFrom(raw.sentBy, machine), launch: typeof raw.launch === "string" && LAUNCH_ID.test(raw.launch) ? raw.launch : null };
   } catch {
     return null;
   }
@@ -123,13 +124,14 @@ async function claimContinuation(projectRoot, key, answer, env = process.env, na
   return withRecordLock(projectRoot, recordKey(key), async () => {
     const previous = await readContinuation(projectRoot, key);
     if (names.expected !== void 0 && !sameRecord(previous, names.expected)) return null;
-    const record = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: (/* @__PURE__ */ new Date()).toISOString(), machine: party.machine, nonce: randomBytes(16).toString("hex"), target: names.target ?? null, answeredBy: names.answeredBy ?? party, sentBy: names.sentBy ?? party };
+    const record = { schemaVersion: 1, gate: targetOf(key), answer, state: "claimed", kind: null, reason: null, at: (/* @__PURE__ */ new Date()).toISOString(), machine: party.machine, nonce: randomBytes(16).toString("hex"), target: names.target ?? null, answeredBy: names.answeredBy ?? party, sentBy: names.sentBy ?? party, launch: null };
     return { record: await write(projectRoot, key, record), previous };
   });
 }
 function finishContinuation(projectRoot, key, claimed, outcome) {
   const reason = outcome.reason === null ? null : outcome.reason.slice(0, REASON_MAX);
-  return write(projectRoot, key, { ...claimed, state: outcome.state, kind: outcome.kind, reason, at: outcome.at ?? (/* @__PURE__ */ new Date()).toISOString(), target: outcome.target === void 0 ? claimed.target : outcome.target });
+  const launch = typeof outcome.launch === "string" && LAUNCH_ID.test(outcome.launch) ? outcome.launch : null;
+  return write(projectRoot, key, { ...claimed, state: outcome.state, kind: outcome.kind, reason, at: outcome.at ?? (/* @__PURE__ */ new Date()).toISOString(), target: outcome.target === void 0 ? claimed.target : outcome.target, launch });
 }
 async function restoreContinuation(projectRoot, key, claimed, previous) {
   await withRecordLock(projectRoot, recordKey(key), async () => {
@@ -151,12 +153,16 @@ function continuationView(record, here, now = Date.now()) {
   const target = record.target ? { kind: record.target.kind, machine: record.target.machine.host, thisMachine: machineId !== null && record.target.machine.id === machineId } : null;
   return { kind: record.kind, state: effectiveState(record, now), reason: record.reason, at: record.at, machine: record.machine.host, thisMachine: machineId !== null && record.machine.id === machineId, target, teammate: !partyIsHere(record.answeredBy, here) };
 }
+function deliveryContinuationKey(target) {
+  return { gate: `gate-${createHash("sha256").update(`note-delivery\0${target}`).digest("hex").slice(0, 32)}`, target };
+}
 export {
   CLAIM_LIVE_MS,
   CONTINUATION_KINDS,
   CONTINUATION_STATES,
   claimContinuation,
   continuationView,
+  deliveryContinuationKey,
   effectiveState,
   finishContinuation,
   liveClaim,

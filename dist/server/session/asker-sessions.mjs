@@ -86,6 +86,28 @@ function claudeAgents(checkout, env) {
 }
 const codexHome = (env) => env.CODEX_HOME ? path.resolve(env.CODEX_HOME) : path.join(os.homedir(), ".codex");
 const exists = (file) => lstat(file).then(() => true, () => false);
+function antigravityBrainRoots(env) {
+  const roots = [];
+  if (env.ANTIGRAVITY_APP_DATA_DIR) roots.push(path.resolve(env.ANTIGRAVITY_APP_DATA_DIR));
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const gemini = path.join(home, ".gemini");
+  for (const name of ["antigravity", "antigravity-cli", "antigravity-ide"]) {
+    roots.push(path.join(gemini, name));
+  }
+  return roots;
+}
+async function antigravitySessionOpen(sessionId, env) {
+  if (!sessionId || sessionId === "." || sessionId === ".." || /[/\\\0]/.test(sessionId) || path.basename(sessionId) !== sessionId) return false;
+  for (const root of antigravityBrainRoots(env)) {
+    const brainRoot = path.join(root, "brain");
+    const brainDir = path.join(brainRoot, sessionId);
+    if (path.dirname(brainDir) !== brainRoot) continue;
+    for (const lockName of [".lock", "session.lock"]) {
+      if (await exists(path.join(brainDir, lockName))) return true;
+    }
+  }
+  return false;
+}
 async function askerState(asker, kept, env = process.env) {
   if (asker.held) return { state: "waiting", reason: null };
   if (!asker.known) return { state: "unknown", reason: "Prism has no record of the session that asked this question." };
@@ -103,6 +125,9 @@ async function askerState(asker, kept, env = process.env) {
   if (kept.host === "codex" && kept.sessionId) {
     const lock = path.join(codexHome(env), "thread-writer-locks", `${path.basename(kept.sessionId)}.lock`);
     return { state: await exists(lock) ? "open" : "not-running", reason: null };
+  }
+  if (kept.host === "antigravity" && kept.sessionId) {
+    return { state: await antigravitySessionOpen(kept.sessionId, env) ? "open" : "not-running", reason: null };
   }
   return { state: "unknown", reason: `Prism cannot tell whether a ${asker.harness ?? "this harness"} session is open.` };
 }

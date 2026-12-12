@@ -186,7 +186,7 @@ async function migrationRunHost(env = process.env, { checkout = null, models = t
     const chosen = await prismRunLaunch({ checkout, env });
     if (chosen) return run(chosen.host, null, typeof chosen.reason === "string" && chosen.reason ? chosen.reason : null, chosen.coordinator);
   }
-  const hosts = await hostAvailability({ env });
+  const hosts = (await hostAvailability({ env })).filter((entry) => entry.host !== "antigravity");
   const found = hosts.find((entry) => entry.available);
   if (!found) return { host: null, coordinator: { ...HOST_DEFAULT_COORDINATOR }, model: null, access: "read-only", reason: `No host is available on this machine: ${hosts.map((entry) => entry.reason).join(" ")}` };
   const codex = hosts.some((entry) => entry.host === "codex" && entry.available);

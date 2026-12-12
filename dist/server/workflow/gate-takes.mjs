@@ -20,7 +20,7 @@ async function callTaker(projectRoot, env = process.env) {
   return localTaker(projectRoot, { harness: context.harness, cloud: context.cloud, launched: context.launch !== null, launch: context.launch ?? namedLaunch(env), env });
 }
 function hookTaker(projectRoot, hookInput, env = process.env, machineEnv = env) {
-  const harness = typeof hookInput?.turn_id === "string" && hookInput.turn_id ? "Codex" : "Claude Code";
+  const harness = hookInput?.antigravity === true || typeof hookInput?.conversationId === "string" && typeof hookInput?.hookEventName === "string" ? "Antigravity" : typeof hookInput?.turn_id === "string" && hookInput.turn_id ? "Codex" : "Claude Code";
   return localTaker(projectRoot, { harness, cloud: environmentSessionLink(env), launched: false, launch: namedLaunch(env), env: machineEnv });
 }
 async function continuationOf(projectRoot, key, taker, env = process.env) {

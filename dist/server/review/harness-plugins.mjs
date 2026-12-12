@@ -1,14 +1,18 @@
 // Generated from src/server/review/harness-plugins.mts by scripts/native-build/compile.mjs.
 import { spawn } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CREDENTIAL_VARIABLE } from "../machine-environment.mjs";
+import { CREDENTIAL_VARIABLE, GIT_SETTING, storeGitSettings } from "../machine-environment.mjs";
+import { execGitAsync } from "../git.mjs";
+import { PLUGIN_ROOT, pluginVersion } from "../plugin-root.mjs";
 import { commandLine } from "../session/launch-confirmation.mjs";
 import { resolveDefinition, strippedEnvironment } from "../session/launch-hosts.mjs";
-import { writeAtomically } from "../workflow/artifact-store.mjs";
+import { renameWhenFree, writeAtomically } from "../workflow/artifact-store.mjs";
 import { killGroup } from "../workflow/verification.mjs";
 import { parseStoreJson } from "../workflow/store-json.mjs";
+import { checkSuccessor } from "./successor.mjs";
 const RELEASE_FORM = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const LIST_MS = 15 * 1e3;
 const STEP_MS = 5 * 60 * 1e3;
@@ -18,6 +22,27 @@ const REPOSITORY = "RumyantsevMichael/Prism";
 const PLUGIN_ID = "prism@prism";
 const CATALOG_FOLDER = "harness-catalog";
 const catalogRef = (release) => `prism--v${release}`;
+const PACKAGE_ROOT_ENTRIES = [
+  ".claude-plugin",
+  ".codex-plugin",
+  ".antigravity-plugin",
+  ".agents",
+  ".claude-mcp.json",
+  ".codex-mcp.json",
+  "mcp_config.json",
+  "hooks.json",
+  "skills",
+  "hooks",
+  "vendor",
+  "assets",
+  "README.md",
+  "LICENSE",
+  "NOTICE",
+  "THIRD_PARTY_NOTICES.md",
+  "CHANGELOG.md"
+];
+const DIST_PACKAGE_ENTRIES = ["server", "hooks", "native-runtime"];
+let stageSequence = 0;
 function json(text) {
   try {
     return parseStoreJson(text);
@@ -87,6 +112,30 @@ const HARNESSES = Object.freeze([
       ["plugin", "add", PLUGIN_ID, "--json"]
     ],
     aligned: (release) => `Codex now has the Prism plugin of release ${release}; trust Prism's hooks through /hooks and start a new Codex session to use it.`
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    program: "agy",
+    folderVariable: "ANTIGRAVITY_CONFIG_DIR",
+    defaultFolder: ".gemini/config",
+    catalogFile: null,
+    catalog: null,
+    requireEnabled: true,
+    lists: [["plugin", "list", "--json"]],
+    read: ([list]) => {
+      const entries = json(list);
+      if (!Array.isArray(entries)) return null;
+      const entry = entries.find((item) => isObject(item) && item.name === "prism");
+      if (entry === void 0) return { plugin: null, marketplaces: [] };
+      if (typeof entry.version !== "string") return null;
+      return { plugin: { release: entry.version, enabled: entry.enabled !== false }, marketplaces: [] };
+    },
+    steps: (catalog, { plugin }) => [
+      ["plugin", "install", path.join(catalog, "prism")],
+      ...plugin?.enabled === false ? [["plugin", "enable", "prism"]] : []
+    ],
+    aligned: (release) => `Antigravity now has the Prism plugin of release ${release}; start a new Antigravity session to use it.`
   }
 ]);
 function samePath(a, b) {
@@ -178,7 +227,7 @@ async function listHarnesses({ release, directory, env = process.env, installed 
     const read = detail === null ? harness.read(results.map((result) => result.stdout)) : null;
     if (detail === null && read === null) detail = "its plugin list is not JSON";
     if (detail !== null || read === null) return { ...base, state: "unreadable", plugin: null, reason: `Prism cannot read which Prism plugin ${harness.name} has: ${detail}.`, change: null, run: null };
-    const state = read.plugin === null ? "not-installed" : read.plugin.release === release ? "aligned" : "other-release";
+    const state = read.plugin === null ? "not-installed" : read.plugin.release === release && (!harness.requireEnabled || read.plugin.enabled) ? "aligned" : "other-release";
     const runner = { command: resolved.command, prefix: resolved.prefix };
     if (state === "aligned") return { ...base, state, plugin: read.plugin, reason: null, change: null, run: runner };
     if (!publishedRelease(release)) return { ...base, state, plugin: read.plugin, reason: `This Prism runs release ${release}, which has no published plugin to install.`, change: null, run: runner };
@@ -187,6 +236,88 @@ async function listHarnesses({ release, directory, env = process.env, installed 
   }));
 }
 const shownHarness = ({ run: _run, ...entry }) => entry;
+async function antigravityPluginStatus(env = process.env, { listMs = LIST_MS } = {}) {
+  const harness = harnessOf("antigravity");
+  const runEnv = harnessEnvironment(env);
+  const resolved = await resolveDefinition({ host: harness.id, label: harness.name, executable: harness.program }, runEnv);
+  if (!resolved.available || !resolved.command) {
+    return { state: "unavailable", plugin: null, reason: resolved.reason ?? "Antigravity was not found: no agy executable on PATH." };
+  }
+  const results = await Promise.all(harness.lists.map((args) => run(resolved.command, [...resolved.prefix, ...args], { env: runEnv, cwd: os.tmpdir(), timeoutMs: listMs })));
+  let detail = null;
+  for (const [index, result] of results.entries()) {
+    detail ??= failure([harness.program, ...harness.lists[index]], result, "it did not answer within 15 seconds");
+  }
+  const read = detail === null ? harness.read(results.map((result) => result.stdout)) : null;
+  if (detail === null && read === null) detail = "its plugin list is not JSON";
+  if (detail !== null || read === null) {
+    return { state: "unreadable", plugin: null, reason: `Prism cannot read which Prism plugin ${harness.name} has: ${detail}.` };
+  }
+  if (read.plugin === null) {
+    return { state: "not-installed", plugin: null, reason: "The Prism plugin is not installed in Antigravity. Install it from Settings -> Harnesses and try again." };
+  }
+  if (!read.plugin.enabled) {
+    return { state: "disabled", plugin: read.plugin, reason: "The Prism plugin is disabled in Antigravity. Enable it from Settings -> Harnesses or run agy plugin enable prism and try again." };
+  }
+  return { state: "ready", plugin: read.plugin, reason: null };
+}
+async function copyRegularEntry(sourcePath, targetPath, { skipNames = [] } = {}) {
+  let info;
+  try {
+    info = await lstat(sourcePath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  if (info.isSymbolicLink() || skipNames.includes(path.basename(sourcePath))) return;
+  if (info.isDirectory()) {
+    await mkdir(targetPath, { recursive: true, mode: 448 });
+    const entries = await readdir(sourcePath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || skipNames.includes(entry.name)) continue;
+      await copyRegularEntry(path.join(sourcePath, entry.name), path.join(targetPath, entry.name), { skipNames });
+    }
+    return;
+  }
+  if (info.isFile()) {
+    await mkdir(path.dirname(targetPath), { recursive: true, mode: 448 });
+    await copyFile(sourcePath, targetPath);
+    if ((info.mode & 73) !== 0) await chmod(targetPath, 493);
+  }
+}
+async function stageAntigravityPlugin({ folder, release, env, stepMs }) {
+  await mkdir(folder, { recursive: true, mode: 448 });
+  const target = path.join(folder, "prism");
+  stageSequence += 1;
+  const staging = path.join(folder, `.prism-stage-${process.pid}-${Date.now()}-${stageSequence}`);
+  try {
+    if (release === pluginVersion()) {
+      const sourceRoot = realpathSync.native(path.resolve(PLUGIN_ROOT));
+      const checked = checkSuccessor(sourceRoot, [["dist", "server", "review-app.mjs"], ["dist", "server", "mcp.mjs"], [".antigravity-plugin", "plugin.json"], ["mcp_config.json"], ["hooks.json"]]);
+      if (checked.finding !== void 0) throw new Error(checked.reason);
+      await mkdir(staging, { recursive: true, mode: 448 });
+      for (const entry of PACKAGE_ROOT_ENTRIES) {
+        await copyRegularEntry(path.join(sourceRoot, entry), path.join(staging, entry), { skipNames: [".git", "node_modules"] });
+      }
+      for (const entry of DIST_PACKAGE_ENTRIES) {
+        await copyRegularEntry(path.join(sourceRoot, "dist", entry), path.join(staging, "dist", entry), { skipNames: [".git", "node_modules"] });
+      }
+    } else {
+      const gitEnv = { ...harnessEnvironment(env), ...storeGitSettings };
+      for (const [key, value] of Object.entries(env)) {
+        if (GIT_SETTING.test(key) && typeof value === "string" && !CREDENTIAL_VARIABLE.test(key)) gitEnv[key] = value;
+      }
+      await execGitAsync(["clone", "--branch", catalogRef(release), "--depth", "1", "--single-branch", `https://github.com/${REPOSITORY}.git`, staging], { cwd: folder, env: gitEnv, timeout: stepMs });
+      await rm(path.join(staging, ".git"), { recursive: true, force: true });
+    }
+    await rm(target, { recursive: true, force: true });
+    await renameWhenFree(staging, target);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {
+    });
+    throw error;
+  }
+}
 async function alignHarnesses({ entries, release, directory, env = process.env, stepMs = STEP_MS }) {
   const runEnv = harnessEnvironment(env);
   const outcomes = [];
@@ -195,12 +326,16 @@ async function alignHarnesses({ entries, release, directory, env = process.env, 
     let failed = null;
     try {
       const folder = catalogFolder(directory, harness.id);
-      const file = path.join(folder, ...harness.catalogFile);
-      await mkdir(path.dirname(file), { recursive: true, mode: 448 });
-      await writeAtomically(file, `${JSON.stringify(harness.catalog(release), null, 2)}
+      if (harness.catalogFile && harness.catalog) {
+        const file = path.join(folder, ...harness.catalogFile);
+        await mkdir(path.dirname(file), { recursive: true, mode: 448 });
+        await writeAtomically(file, `${JSON.stringify(harness.catalog(release), null, 2)}
 `, { mode: 384 });
+      } else {
+        await stageAntigravityPlugin({ folder, release, env, stepMs });
+      }
     } catch (error) {
-      failed = `Prism could not write its catalog for ${harness.name}: ${lastLine(String(error?.message ?? error))}`;
+      failed = `Prism could not ${harness.catalogFile ? "write its catalog" : "stage its plugin"} for ${harness.name}: ${lastLine(String(error?.stderr || error?.message || error))}`;
     }
     for (const words of entry.change?.commands ?? []) {
       if (failed !== null || !entry.run) break;
@@ -215,7 +350,12 @@ function resultOf({ id, failure: failed }, after, release) {
   const harness = harnessOf(id);
   const reported = after?.plugin?.release ?? null;
   if (failed !== null) return { id, outcome: "failed", release: reported, message: failed };
-  if (reported === release) return { id, outcome: "aligned", release: reported, message: harness.aligned(release) };
+  if (reported === release) {
+    if (harness.requireEnabled && after?.plugin?.enabled === false) {
+      return { id, outcome: "failed", release: reported, message: `${harness.name} reports the Prism plugin of release ${reported} is still disabled after the change.` };
+    }
+    return { id, outcome: "aligned", release: reported, message: harness.aligned(release) };
+  }
   const has = reported === null ? "the Prism plugin of no release" : `the Prism plugin of release ${reported}`;
   return { id, outcome: "failed", release: reported, message: `${harness.name} reports ${has} after the change, not release ${release}.` };
 }
@@ -223,6 +363,7 @@ export {
   CATALOG_FOLDER,
   HARNESSES,
   alignHarnesses,
+  antigravityPluginStatus,
   catalogFolder,
   catalogRef,
   harnessEnvironment,

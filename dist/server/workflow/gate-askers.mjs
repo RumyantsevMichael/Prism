@@ -11,6 +11,11 @@ const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
 const SCHEMA_VERSION = 1;
 const HARNESS_LIMIT = 64;
 const DEFAULT_HOLD_MS = 15 * 60 * 1e3;
+async function readSessionAsker(projectRoot, holder, now = Date.now()) {
+  const { sessionAskerKey } = await import("./note-deliveries.mjs");
+  const read = await readGateAsker(projectRoot, sessionAskerKey(holder), now);
+  return read.holder === null || read.holder === holder ? read : { ...read, known: false };
+}
 const targetOf = (key) => key.initiative === void 0 ? key.target ?? `approval:${key.gate}` : `gate:${key.initiative}/${key.gate}`;
 const recordKey = (key) => key.initiative === void 0 ? { kind: "asker", gate: key.gate } : { kind: "asker", initiative: key.initiative, gate: key.gate };
 const askerCall = new AsyncLocalStorage();
@@ -66,6 +71,8 @@ async function readGateAsker(projectRoot, key, now = Date.now()) {
     launched: known && record.launched === true,
     askedAt: known ? record.askedAt : null,
     held: Object.values(liveHolds(record, now)).length > 0,
+    // The holder id of the session that wrote notes or asked the gate, which names it as a note's author or a mention does; null for a record that names none.
+    holder: known ? text(record.holder) : null,
     // Which session took the gate's answer first, as the record keeps it, or null before any take.
     taken: readTake(record?.taken)
   };
@@ -110,15 +117,17 @@ async function recordGateAskers(projectRoot, keys) {
     const machineId = await thisMachine().then((own) => own.id, () => null);
     const account = await thisClaudeAccount(process.env);
     const shared = { harness: context.harness, machine: hostLabel(), machineId, account, checkout, cloud: context.cloud ? { kind: context.cloud.kind, id: context.cloud.id, account: claudeAccountId(process.env.CLAUDE_CODE_ACCOUNT_UUID) } : null, launched: context.launch !== null, askedAt };
+    const { claimHolder } = await import("./slice-claims.mjs");
     for (const key of keys) {
       await withRecordLock(projectRoot, recordKey(key), async () => {
         const previous = await readShared(projectRoot, key);
-        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, holds: liveHolds(previous), ...previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {} }, null, 2)}
+        const holder = { holder: key.initiative === void 0 && typeof key.holder === "string" ? key.holder : claimHolder() };
+        await writeRecord(projectRoot, recordKey(key), `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...shared, ...holder, holds: liveHolds(previous), ...previous && Object.hasOwn(previous, "taken") ? { taken: previous.taken } : {} }, null, 2)}
 `);
       });
     }
     const { keepAskerSessions } = await import("../session/asker-sessions.mjs");
-    const sessionId = context.host === "claude-code" || context.host === "codex" ? context.sessionId : null;
+    const sessionId = context.host === "claude-code" || context.host === "codex" || context.host === "antigravity" ? context.sessionId : null;
     const byInitiative = /* @__PURE__ */ new Map();
     for (const key of keys) {
       const initiative = key.initiative ?? (typeof key.named === "string" ? key.named : null);
@@ -168,6 +177,7 @@ export {
   holdGates,
   holdLeaseMs,
   readGateAsker,
+  readSessionAsker,
   recordGateAskers,
   takeGate,
   targetOf,

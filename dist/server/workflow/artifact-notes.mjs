@@ -5,12 +5,12 @@ import { lstat, mkdir, open, opendir } from "node:fs/promises";
 import path from "node:path";
 import { writeAtomically } from "./artifact-store.mjs";
 import { aheadOfClock, commentFolderOf, FUTURE_SLACK_MS, storedTime } from "./artifact-comments.mjs";
-import { ARTIFACT_NOTES, ARTIFACTS, artifactLocation, NOTE_ID, storePathFits } from "./artifact-paths.mjs";
+import { ARTIFACT_NOTES, ARTIFACTS, artifactLocation, NOTE_ID, scopeFolder, storePathFits } from "./artifact-paths.mjs";
 import { ARTIFACT_NOTE_FILE, FILES_PER_NOTE_MAX, NOTES_PER_ARTIFACT_MAX, resolveStatusFile, STORE_TREE_FILES_MAX } from "./record-store.mjs";
 import { runGit, scheduleRecordSync } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
 import { BLOCK_KINDS, blockAtLine, documentBlocks, placeNote, wordStart } from "../review/public/views/document-blocks.js";
-import { storeFileOf } from "./store-reads.mjs";
+import { storeFileOf, storeReads } from "./store-reads.mjs";
 const NOTE_TEXT_MAX = 4e3;
 const NOTE_WORDS_MAX = 1e3;
 const MENTION_TOKENS_MAX = NOTE_TEXT_MAX;
@@ -23,7 +23,7 @@ const VERSION_FORM = /^sha256:[0-9a-f]{64}$/;
 const REPLY_ID = /^r-[0-9a-f]{16}$/;
 const NEW_NOTE_ID = /^n-[0-9a-f]{16}$/;
 const CARRIED_PREFIX = "c-";
-const KINDS = /* @__PURE__ */ new Set(["note", "reply", "edit", "state", "answer", "delivery"]);
+const KINDS = /* @__PURE__ */ new Set(["note", "reply", "edit", "state", "answer", "delivery", "route"]);
 const GATE_ID = /^gate-[0-9a-f]{16}$/;
 const OPTION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const QUESTION_CONTEXT_MAX = 8e3;
@@ -36,6 +36,18 @@ const STATES = /* @__PURE__ */ new Set(["open", "addressed"]);
 const SESSION_DELIVERY_STATES = ["pending", "delivered", "not-reached"];
 const ITEM_DELIVERY_STATES = ["kept", "reached"];
 const DELIVERY_REASON_MAX = 1e3;
+const MACHINE_ID = /^machine-[0-9a-f]{16}$/;
+const GOES_TO = /^(now|wake|resume|new-session)@(machine-[0-9a-f]{16})$/;
+function goesToParts(value) {
+  const match = typeof value === "string" ? GOES_TO.exec(value) : null;
+  return match ? { kind: match[1], machineId: match[2] } : null;
+}
+const WITH_ANSWER = /^with-answer@((?:note-gate|approval|gate):[^\s\u0000-\u001f\u007f]{1,4000})$/;
+function withAnswerGate(value) {
+  const match = typeof value === "string" ? WITH_ANSWER.exec(value) : null;
+  return match ? match[1] : null;
+}
+const storedSender = (by) => hasKeys(by, ["account", "machine"]) && nullableText(by.account, 200) && hasKeys(by.machine, ["id", "host"]) && typeof by.machine.id === "string" && MACHINE_ID.test(by.machine.id) && textOf(by.machine.host, 0, 255);
 const TYPES = /* @__PURE__ */ new Set(["comment", "question"]);
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const hasKeys = (value, keys) => isRecord(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -102,6 +114,12 @@ const FORMS = {
   delivery: {
     keys: ["kind", "reply", "to", "state", "reason", "at"],
     check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && storedMention(value.to) && (value.to.kind === "session" ? SESSION_DELIVERY_STATES : ITEM_DELIVERY_STATES).includes(value.state) && nullableText(value.reason, DELIVERY_REASON_MAX)
+  },
+  // Where a person's note or reply to a session was sent: the session by its holder id, the Goes to value or null, and the computer and account that sent it,
+  // never the session's harness id or anything of the text; a release that does not know the kind leaves the file out.
+  route: {
+    keys: ["kind", "reply", "to", "goesTo", "by", "at"],
+    check: (value) => (value.reply === null || REPLY_ID.test(value.reply)) && storedMention(value.to) && value.to.kind === "session" && (value.goesTo === null || goesToParts(value.goesTo) !== null || withAnswerGate(value.goesTo) !== null) && storedSender(value.by)
   }
 };
 function storedChange(name, bytes) {
@@ -479,6 +497,8 @@ const FINAL_DELIVERY = /* @__PURE__ */ new Set(["delivered", "reached"]);
 const deliveryKey = (reply, to) => `${reply ?? ""}\0${to.kind}:${to.id}`;
 function deliveriesOf(changes2) {
   const found = /* @__PURE__ */ new Map();
+  const routes = /* @__PURE__ */ new Map();
+  for (const change of changes2) if (change?.kind === "route") routes.set(deliveryKey(change.reply, change.to), change);
   for (const change of changes2) {
     if (change?.kind !== "delivery") continue;
     const key = deliveryKey(change.reply, change.to);
@@ -487,10 +507,17 @@ function deliveriesOf(changes2) {
   }
   const byReply = /* @__PURE__ */ new Map();
   for (const value of found.values()) {
-    const entry = value.to.kind === "session" ? { session: value.to.id, state: value.state, reason: value.reason, at: value.at } : { item: value.to.id, state: value.state, at: value.at };
+    const entry = value.to.kind === "session" ? { session: value.to.id, state: value.state, reason: value.reason, at: value.at, goesTo: routeGoesTo(routes.get(deliveryKey(value.reply, value.to))) } : { item: value.to.id, state: value.state, at: value.at };
     byReply.set(value.reply, [...byReply.get(value.reply) ?? [], entry]);
   }
   return byReply;
+}
+function routeGoesTo(route) {
+  const gate = route ? withAnswerGate(route.goesTo) : null;
+  if (gate) return { kind: "with-answer", gate, question: null };
+  const parts = route ? goesToParts(route.goesTo) : null;
+  if (!parts) return null;
+  return { kind: parts.kind, machine: parts.machineId === route.by.machine.id ? route.by.machine.host : parts.machineId };
 }
 const withKeptItems = (deliveries, mentions, at) => [
   ...deliveries,
@@ -556,7 +583,121 @@ function questionGate(gate, askedAt, answer) {
   const withdrawn = answer?.withdrawn ? { at: answer.at, by: { name: answer.by.name, host: answer.by.host } } : null;
   return { ...gate, askedAt, status: answered ? "answered" : withdrawn ? "withdrawn" : "pending", answer: answered, withdrawn };
 }
-const returnedNote = async (entry, whole = false) => ({ ...entry.note, block: await returnedBlock(entry.model, whole) });
+async function computerHost(seen, id) {
+  if (!MACHINE_ID.test(id) || typeof seen?.store?.base !== "string") return null;
+  try {
+    const file = await storeReads(seen.store.base).file(`computers/${id}.json`, 64 * 1024);
+    if (!file?.bytes) return null;
+    const value = parseStoreJson(file.bytes.toString("utf8"));
+    return isRecord(value) && isRecord(value.machine) && value.machine.id === id && textOf(value.machine.host, 1, 255) ? value.machine.host : null;
+  } catch {
+    return null;
+  }
+}
+async function heldQuestion(seen, gate) {
+  if (typeof seen?.root !== "string") return null;
+  try {
+    const { heldGate } = await import("./store-artifacts.mjs");
+    return (await heldGate(seen.root, gate))?.question ?? null;
+  } catch {
+    return null;
+  }
+}
+async function namedDeliveries(seen, note) {
+  const hosts = /* @__PURE__ */ new Map();
+  const questions = /* @__PURE__ */ new Map();
+  const name = async (deliveries) => {
+    const named = [];
+    for (const delivery of deliveries) {
+      if (delivery.goesTo?.kind === "with-answer") {
+        if (!questions.has(delivery.goesTo.gate)) questions.set(delivery.goesTo.gate, await heldQuestion(seen, delivery.goesTo.gate));
+        named.push({ ...delivery, goesTo: { ...delivery.goesTo, question: questions.get(delivery.goesTo.gate) } });
+        continue;
+      }
+      const machine = delivery.goesTo?.machine;
+      if (typeof machine !== "string" || !MACHINE_ID.test(machine)) {
+        named.push(delivery);
+        continue;
+      }
+      if (!hosts.has(machine)) hosts.set(machine, await computerHost(seen, machine) ?? "another computer");
+      named.push({ ...delivery, goesTo: { ...delivery.goesTo, machine: hosts.get(machine) } });
+    }
+    return named;
+  };
+  const replies = [];
+  for (const reply of note.replies) replies.push({ ...reply, deliveries: await name(reply.deliveries) });
+  return { deliveries: await name(note.deliveries), replies };
+}
+const returnedNote = async (entry, whole = false, seen = null) => ({ ...entry.note, ...await namedDeliveries(seen, entry.note), block: await returnedBlock(entry.model, whole) });
+function notesWritten(entries, { since, until, target, reader = null }) {
+  const inWindow = (at) => (since === null || at > since) && (until === null || at <= until);
+  const heldFor = (deliveries) => deliveries.filter((delivery) => delivery.session && delivery.goesTo?.kind === "with-answer" && delivery.goesTo.gate === target);
+  const found = [];
+  const settle = [];
+  const consider = (note, reply, written) => {
+    if (written.author?.type !== "person") return;
+    const held = heldFor(written.deliveries ?? []);
+    const item = { note, reply, text: written.text, author: written.author, at: written.at };
+    if (reader === null) {
+      if (inWindow(written.at)) found.push({ ...item, held: held.length > 0 });
+      return;
+    }
+    const mine = held.find((delivery) => delivery.session === reader);
+    if (mine) {
+      const pending = mine.state === "pending";
+      const entry = { ...item, held: true, ...pending ? {} : { given: true } };
+      found.push(entry);
+      if (pending) settle.push({ note, reply, session: reader, item: entry });
+    } else if (!held.length && inWindow(written.at)) found.push({ ...item, held: false });
+  };
+  for (const { note } of entries) {
+    if (note.carriedOver === null) consider(note.id, null, note);
+    for (const reply of note.replies) consider(note.id, reply.id, reply);
+  }
+  return { notes: found.sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : 0), settle };
+}
+const HELD_SETTLE = Symbol("prism.heldSettle");
+async function answerNotesRead(seen, location, written, settle = true) {
+  if (!written.settle.length || typeof seen?.root !== "string") return written.notes;
+  if (!settle) {
+    for (const { item, ...delivery } of written.settle) item[HELD_SETTLE] = { root: seen.root, location, delivery };
+    return written.notes;
+  }
+  const { deliverWithAnswer } = await import("./note-deliveries.mjs");
+  await deliverWithAnswer(seen.root, location, written.settle.map(({ item: _item, ...delivery }) => delivery)).catch(() => {
+  });
+  return written.notes;
+}
+async function settleHeldNotes(notes) {
+  const { deliverWithAnswer } = await import("./note-deliveries.mjs");
+  const byPlace = /* @__PURE__ */ new Map();
+  for (const note of notes) {
+    const named = note?.[HELD_SETTLE];
+    if (!named) continue;
+    const key = `${named.root}\0${named.location}`;
+    if (!byPlace.has(key)) byPlace.set(key, { root: named.root, location: named.location, deliveries: [] });
+    byPlace.get(key).deliveries.push(named.delivery);
+  }
+  for (const { root, location, deliveries } of byPlace.values()) await deliverWithAnswer(root, location, deliveries).catch(() => {
+  });
+}
+const currentAnswerReader = async () => (await import("./note-deliveries.mjs")).answerReader();
+async function answerNotesOn(seen, scope, address, artifact, window, { settle = true } = {}) {
+  const written = notesWritten((await readModel(seen, scope, address, artifact)).notes, { ...window, reader: await currentAnswerReader() });
+  return answerNotesRead(seen, artifactLocation(scope, address), written, settle);
+}
+const questionTarget = (scope, address, gate) => {
+  const location = artifactLocation(scope, address);
+  const folder = scopeFolder(scope);
+  return `note-gate:${scope.label}:${folder === "" ? location : location.slice(folder.length + 1)}#${gate}`;
+};
+async function withAnswerNotes(seen, returned, entries, scope, address) {
+  const gate = returned.gate;
+  if (!gate?.answer) return returned;
+  const written = notesWritten(entries, { since: gate.askedAt ?? null, until: gate.answer.answeredAt ?? null, target: questionTarget(scope, address, gate.id), reader: await currentAnswerReader() });
+  const notes = await answerNotesRead(seen, artifactLocation(scope, address), written);
+  return notes.length ? { ...returned, gate: { ...gate, answer: { ...gate.answer, notes } } } : returned;
+}
 async function listNotes(seen, scope, address, artifact, offset = 1, lines, { whole = false } = {}) {
   const { blocks, notes } = await readModel(seen, scope, address, artifact);
   const start = Math.min(offset, notes.length + 1) - 1;
@@ -564,14 +705,14 @@ async function listNotes(seen, scope, address, artifact, offset = 1, lines, { wh
   const next = start + page.length;
   const shown = blocks.filter((block) => block.endLine >= lines.first && block.startLine <= lines.last).map((block) => Buffer.byteLength(block.text) > BLOCK_TEXT_MAX && !whole ? { ...block, text: null, shown: null } : block);
   const returned = [];
-  for (const entry of page) returned.push(await returnedNote(entry, whole));
+  for (const entry of page) returned.push(await withAnswerNotes(seen, await returnedNote(entry, whole, seen), notes, scope, address));
   return { notes: returned, totalNotes: notes.length, nextNoteOffset: next < notes.length ? next + 1 : null, blocks: shown };
 }
 async function noteOf(seen, scope, address, artifact, id) {
   const { notes } = await readModel(seen, scope, address, artifact);
   const entry = notes.find((item) => item.note.id === id);
   if (!entry) return null;
-  return { note: await returnedNote(entry), revision: entry.model.files.at(-1)?.name ?? id };
+  return { note: await withAnswerNotes(seen, await returnedNote(entry, false, seen), notes, scope, address), revision: entry.model.files.at(-1)?.name ?? id };
 }
 const noteChangeId = (note, name) => createHash("sha256").update(`${note}/${name}`).digest("hex").slice(0, 32);
 const READS_PER_LISTED = 4;
@@ -678,7 +819,7 @@ async function notesMentioning(seen, scope, address, read, item) {
   if (!artifact) return [];
   const { notes } = await readModel(seen, scope, address, artifact);
   const found = [];
-  for (const entry of notes) if (entry.note.state === "open" && mentionsItem(entry.note.mentions, item)) found.push(await returnedNote(entry));
+  for (const entry of notes) if (entry.note.state === "open" && mentionsItem(entry.note.mentions, item)) found.push(await returnedNote(entry, false, seen));
   return found;
 }
 async function personNotesSince(seen, scope, address, artifact, since) {
@@ -895,7 +1036,7 @@ async function applyNoteOperations(seen, scope, address, artifact, operations, {
   const touched = new Set(results.map((result) => result.note));
   const after = await readModel(seen, scope, address, artifact);
   const notes = [];
-  for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry));
+  for (const entry of after.notes) if (touched.has(entry.note.id)) notes.push(await returnedNote(entry, false, seen));
   if (places) return { results, notes, sent, changes: files.map(({ target }, index) => ({ note: writes[index].id, name: path.basename(target), at: writes[index].at, value: writes[index].value })) };
   return { results, notes };
 }
@@ -993,7 +1134,7 @@ async function addDeliveryChanges(store, folder, values) {
     const name = changeName(at);
     const bytes = Buffer.from(`${JSON.stringify(change)}
 `, "utf8");
-    if (change.kind !== "delivery" || !storedChange(name, bytes)) throw fail("invalid_input", "The delivery is not of the form that every reader takes, so nothing was recorded.");
+    if (change.kind !== "delivery" && change.kind !== "route" || !storedChange(name, bytes)) throw fail("invalid_input", "The delivery is not of the form that every reader takes, so nothing was recorded.");
     files.push({ target: path.join(folder, name), bytes, change });
   }
   for (const { target, bytes } of files) await writeAtomically(target, bytes);
@@ -1002,6 +1143,7 @@ async function addDeliveryChanges(store, folder, values) {
 }
 export {
   BLOCK_TEXT_MAX,
+  HELD_SETTLE,
   ITEM_DELIVERY_STATES,
   MENTIONS_MAX,
   MENTION_ID_MAX,
@@ -1012,10 +1154,12 @@ export {
   NoteError,
   SESSION_DELIVERY_STATES,
   addDeliveryChanges,
+  answerNotesOn,
   answerQuestionGate,
   applyNoteOperations,
   deliveriesOf,
   deliveryKey,
+  goesToParts,
   historyText,
   lastAnsweredQuestion,
   listNotes,
@@ -1032,5 +1176,7 @@ export {
   personNotesSince,
   questionGatesOf,
   sameAuthor,
-  storedChange
+  settleHeldNotes,
+  storedChange,
+  withAnswerGate
 };

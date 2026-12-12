@@ -342,6 +342,24 @@ function shownActionEntries() {
   }
   return entries;
 }
+async function applyListedAction(api, { target, action, input = {}, refusal, missing = "This takes no such change here." }) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let listing;
+    try {
+      listing = await api.list(target);
+    } catch (error) {
+      return { ok: false, message: error?.message ?? "The actions could not be read." };
+    }
+    const entry = listing?.actions?.find((candidate) => candidate.id === action);
+    if (!entry) return { ok: false, message: listing?.writable === false ? "This tab can only read. Open the review page from your agent's session to change notes." : missing };
+    if (entry.available === false) return { ok: false, message: entry.reason ?? "This change is not available." };
+    const result = await api.apply({ action, target, input, revision: entry.revision ?? null });
+    if (result.status === 200) return { ok: true, json: result.json };
+    if (result.status === 409 && attempt === 0) continue;
+    return { ok: false, message: refusal(result) };
+  }
+  return { ok: false, message: "It changed while this was sent. Try again." };
+}
 const lastListings = /* @__PURE__ */ new WeakMap();
 function createActionList({ root, targets, api, drafts = {}, renderMarkdown = null, heading = null, submitLabel = null, emptyText = "Nothing can be changed here.", palette = false, compact = false, notice = true, onRender = null, keepStaleDrafts = false, groups = null, actions = null, batch = false, sections = null, unavailableButtons = false, form = null, onApplied = null, onRefused = null, readOnly = false }) {
   if (!lastListings.has(api)) lastListings.set(api, /* @__PURE__ */ new Map());
@@ -949,6 +967,7 @@ export {
   READ_ONLY_REASONS,
   STALE_MESSAGE,
   actionFormState,
+  applyListedAction,
   createActionList,
   currentInput,
   currentReadOnlyReason,

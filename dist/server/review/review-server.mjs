@@ -1,4 +1,5 @@
 // Generated from src/server/review/review-server.mts by scripts/native-build/compile.mjs.
+import { withAnswerReader } from "../workflow/note-deliveries.mjs";
 import { createServer } from "node:http";
 import { arrangeGroups, GROUP_LIMIT, groupNameOf, joinGroup, openerOf } from "./public/views/tab-groups.js";
 import { randomBytes } from "node:crypto";
@@ -33,7 +34,7 @@ import { shippedCommit, sliceFiles } from "./slice-files.mjs";
 import { branchOwners, ownerKey } from "./code-owners.mjs";
 import { frozenTestFile, verificationLog } from "./verification-view.mjs";
 import { TouchedError, touchedRecords } from "./touched-records.mjs";
-import { applyAction, componentIndexingStatus, listActions, listActionTargets, parseTarget } from "../workflow/actions.mjs";
+import { applyAction, componentIndexingStatus, listActions, listActionTargets, noteTargets, parseTarget } from "../workflow/actions.mjs";
 import { archiveEndedLaunches, archiveLaunch, listLaunches, unarchiveLaunch } from "../session/launched-sessions.mjs";
 import { readRunOptions, runOptionsQuery } from "../session/run-options.mjs";
 import { listAgents, listMentionSessions } from "./agents.mjs";
@@ -703,6 +704,8 @@ const ACTION_STATUS = {
   launch_not_running: 409,
   no_host_session: 409,
   choice_not_offered: 409,
+  // A reply or note whose Goes to names a target that Prism does not offer for the session it reaches stores and starts nothing.
+  not_offered: 409,
   invalid_choice: 409,
   supervision_lost: 409,
   stop_timeout: 409,
@@ -1747,32 +1750,39 @@ function createProjectReview({
       } catch (error) {
         sendActionError(response, error);
       }
+    } else if (route === "/api/note-targets" && request.method === "GET") {
+      try {
+        const sessions = (url.searchParams.get("sessions") ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+        sendJson(response, 200, await noteTargets({ projectRoot, target: url.searchParams.get("target"), sessions, env: actionEnv, workspace: workspace?.settings ?? null }));
+      } catch (error) {
+        sendActionError(response, error);
+      }
     } else if (route === "/api/launches" && request.method === "GET") {
-      sendJson(response, 200, await listLaunches({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listLaunches({ projectRoot, env: actionEnv }));
     } else if (route === "/api/run-options" && request.method === "GET") {
       if (!writableRequest(request)) {
         sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
         return;
       }
       try {
-        sendJson(response, 200, await readRunOptions({ ...runOptionsQuery(url.searchParams, process.env), checkout: projectRoot, env: process.env }));
+        sendJson(response, 200, await readRunOptions({ ...runOptionsQuery(url.searchParams, actionEnv), checkout: projectRoot, env: actionEnv }));
       } catch (error) {
         if (error?.name !== "RunOptionsError") throw error;
         sendJson(response, error.status, { code: error.code, message: error.message, ...error.field ? { field: error.field } : {} });
       }
     } else if (route === "/api/coding-agents" && request.method === "GET") {
-      sendJson(response, 200, await listCodingAgents({ env: process.env }));
+      sendJson(response, 200, await listCodingAgents({ env: actionEnv }));
     } else if (route === "/api/agents" && request.method === "GET") {
-      sendJson(response, 200, await listAgents({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listAgents({ projectRoot, env: actionEnv }));
     } else if (route === "/api/mention-sessions" && request.method === "GET") {
       if (!writableRequest(request)) {
         sendJson(response, 403, { code: "write_forbidden", message: READ_ONLY_NOTICE });
         return;
       }
-      sendJson(response, 200, await listMentionSessions({ projectRoot, env: process.env }));
+      sendJson(response, 200, await listMentionSessions({ projectRoot, env: actionEnv }));
     } else if (route === "/api/project-settings" && request.method === "GET") {
-      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: process.env }));
-      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: process.env }));
+      if (workspace?.settings) sendJson(response, 200, await readWorkspaceSettings({ projectRoot, access: workspace.settings, env: actionEnv }));
+      else sendJson(response, 200, await readProjectSettingsView({ projectRoot, env: actionEnv }));
     } else if (route === "/api/component-dependencies" && request.method === "GET") {
       if (!workspace?.settings) {
         sendJson(response, 404, { code: "repository_unknown", message: "Only a workspace of the review app reads a repository's component dependencies." });
@@ -1816,8 +1826,8 @@ function createProjectReview({
       await inFlight.answer(response, identity, async (answered) => {
         try {
           const result = await applyAction({ projectRoot, target: body.target, action: body.action, input: body.input, revision: body.revision, confirmed: body.confirmed, via: "review-app", indexer, env: actionEnv, checkouts: await checkoutRoots(), workspace: workspace?.settings ?? null });
-          if (result.applied || result.wake !== void 0) forgetViews();
-          sendJson(answered, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {}, ...result.settings !== void 0 ? { settings: result.settings } : {}, ...result.problems !== void 0 ? { problems: result.problems } : {}, ...result.save !== void 0 ? { save: result.save } : {}, ...result.repository !== void 0 ? { repository: result.repository } : {} });
+          if (result.applied || result.wake !== void 0 || result.deliveries !== void 0) forgetViews();
+          sendJson(answered, 200, { applied: result.applied, actions: result.actions, ...result.launch !== void 0 ? { launch: result.launch } : {}, ...result.wake !== void 0 ? { wake: result.wake } : {}, ...result.warnings !== void 0 ? { warnings: result.warnings } : {}, ...result.continuation !== void 0 ? { continuation: result.continuation } : {}, ...result.settings !== void 0 ? { settings: result.settings } : {}, ...result.problems !== void 0 ? { problems: result.problems } : {}, ...result.save !== void 0 ? { save: result.save } : {}, ...result.repository !== void 0 ? { repository: result.repository } : {}, ...result.deliveries !== void 0 ? { deliveries: result.deliveries } : {} });
           if (result.applied) {
             const target = parseTarget(result.applied.target);
             const event = { ...result.applied, initiative: target?.initiative ?? (target?.kind === "launch" ? result.launch?.initiative ?? null : null), ...result.artifact ? { artifact: result.artifact } : {} };
@@ -1980,7 +1990,7 @@ async function startReviewServer(options = {}) {
   const token = randomBytes(24).toString("base64url");
   const prefix = `/session/${token}`;
   let review;
-  const server = createServer((request, response) => outsideToolCall(async () => {
+  const server = createServer((request, response) => withAnswerReader(null, () => outsideToolCall(async () => {
     try {
       if (!isTrustedHost(request.headers.host)) {
         send(response, 403, "Unknown host");
@@ -1999,7 +2009,7 @@ async function startReviewServer(options = {}) {
         send(response, 400, error.message);
       }
     }
-  }));
+  })));
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port ?? 0, "127.0.0.1", resolve);

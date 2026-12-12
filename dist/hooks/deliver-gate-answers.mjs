@@ -11,8 +11,9 @@ import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { resolutionsOf, resolvedByLine } from "../server/workflow/gate-resolutions.mjs";
-import { deliveredText, deliveryDirectory, HOW, takeDeliveries } from "../server/workflow/note-deliveries.mjs";
+import { deliveredText, deliveryDirectory, HOW, takeDeliveries, withAnswerReader } from "../server/workflow/note-deliveries.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
+import { answerNoteLine, CONTEXT_NOTES_HEADING, HELD_NOTES_HEADING } from "../server/workflow/gate-wait.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CONTEXT_CHARACTERS = 3500;
 async function readHookInput(input) {
@@ -125,11 +126,11 @@ function render(heading, sections, limit, more) {
   if (more) lines.push(MORE_GATES);
   return lines.join("\n");
 }
-function bounded(heading, sections) {
+function bounded(heading, sections, max = MAX_CONTEXT_CHARACTERS) {
   let shown2 = sections.filter((section) => section.gates.length);
   const count = () => shown2.reduce((total, section) => total + section.gates.length, 0);
   const longest = Math.max(0, ...shown2.flatMap((section) => section.gates.map((gate) => gate.item.gate.question.length)));
-  const fits = (limit, more2) => render(heading, shown2, limit, more2).length <= MAX_CONTEXT_CHARACTERS;
+  const fits = (limit, more2) => render(heading, shown2, limit, more2).length <= max;
   const shortest = Math.min(longest, MIN_QUESTION_CHARACTERS);
   let more = false;
   while (!fits(shortest, more) && count() > 1) {
@@ -167,14 +168,15 @@ async function startedGates(projectRoot, environment, own, resumed, hookInput = 
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
 }
 async function deliverGateAnswers({ input = process.stdin, environment = process.env, directory } = {}) {
-  const hookInput = JSON.parse(await readHookInput(input));
+  const { normalizeHookInput } = await import("../server/hook-relay.mjs");
+  const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
   const event = hookInput.hook_event_name ?? "UserPromptSubmit";
   const start = event === "SessionStart" && ["resume", "startup", "clear"].includes(hookInput.source);
   if (!start && event !== "UserPromptSubmit") return null;
   const folder = typeof hookInput.cwd === "string" && path.isAbsolute(hookInput.cwd) ? hookInput.cwd : environment.CLAUDE_PROJECT_DIR;
   if (!folder) return null;
   const projectRoot = await realpath(folder);
-  const resumed = start && hookInput.source === "resume";
+  const resumed = start && (hookInput.source === "resume" || hookInput.antigravity === true);
   const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: hookInput.session_id });
   const own = !start || resumed ? await sessionGates(projectRoot, session, directory ?? noticeDirectory(environment)) : [];
   if (start) return startedGates(projectRoot, environment, own, resumed, hookInput);
@@ -183,13 +185,28 @@ async function deliverGateAnswers({ input = process.stdin, environment = process
   const approved = approvals.items.filter(({ gate }) => gate.answer);
   let text = "";
   if (gates.length || approved.length) {
-    const answers = bounded("The user answered these Prism user gates in the review browser.", [
+    const heading = "The user answered these Prism user gates in the review browser.";
+    const sections = [
       userSection(`Treat each answer as the user's reply to that question and act on it. ${TAKEN_HOOK_NOTE}`, gates, gateAnswer),
       approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
-    ]);
+    ];
+    let answers = bounded(heading, sections);
+    let lines = await withAnswerReader(session, () => answerNoteLines(projectRoot, carriedOf(gates, approved, answers))).catch(() => []);
+    if (lines.length && answers.text.length + 1 + notesLeftOut(lines.length).length > MAX_CONTEXT_CHARACTERS) {
+      answers = bounded(heading, sections, MAX_CONTEXT_CHARACTERS - notesLeftOut(lines.length).length - 1);
+      const kept = new Set(answers.shown.map((item) => item.gate.id));
+      lines = lines.filter((line) => kept.has(line.gate));
+    }
     await takeListed(projectRoot, environment, hookInput, gates.filter((item) => shown(answers, item)), approved.filter((item) => shown(answers, item)));
     await approvals.receive(approved.filter((item) => shown(answers, item)));
     text = answers.text;
+    const room = MAX_CONTEXT_CHARACTERS - text.length - 1;
+    const notes2 = answerNotesText(lines, room);
+    if (notes2) text = `${text}
+${notes2}`;
+    const { settleHeldNotes } = await import("../server/workflow/artifact-notes.mjs");
+    await settleHeldNotes(keptNoteLines(lines, room).map((line) => line.item)).catch(() => {
+    });
   } else {
     await approvals.receive([]);
   }
@@ -198,6 +215,42 @@ async function deliverGateAnswers({ input = process.stdin, environment = process
   return text ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } } : null;
 }
 const shown = (answers, item) => answers.shown.includes(item);
+const carriedOf = (gates, approved, answers) => [
+  ...gates.filter((item) => shown(answers, item)).map(({ initiative, gate }) => ({ gate, target: `gate:${initiative}/${gate.id}`, documents: Array.isArray(gate.artifacts) ? gate.artifacts : [] })),
+  ...approved.filter((item) => shown(answers, item)).map(({ artifact, gate }) => ({ gate, target: `approval:${gate.id}`, documents: [artifact.path] }))
+];
+const notesLeftOut = (count) => `\u2026 ${count} more ${count === 1 ? "note" : "notes"} on the answered gates' documents left out; read them with get_coordination_state, or with get_artifact for an approval gate's document.`;
+async function answerNoteLines(projectRoot, carried) {
+  const { answerNotes } = await import("../server/workflow/store-artifacts.mjs");
+  const lines = [];
+  for (const { gate, target, documents } of carried) {
+    const notes = await answerNotes(projectRoot, { target, askedAt: gate.askedAt ?? null, answeredAt: gate.answer?.answeredAt ?? null, documents: documents.filter((item) => typeof item === "string"), settle: false });
+    for (const note of notes) lines.push({ gate: gate.id, held: note.held === true, line: answerNoteLine(note).replace(/^- /, `- With gate ${gate.id}: `), item: note });
+  }
+  return lines;
+}
+function answerNotesText(lines, room) {
+  if (!lines.length) return "";
+  const kept = keptNoteLines(lines, room);
+  return renderNoteLines(kept, lines.length - kept.length);
+}
+function keptNoteLines(lines, room) {
+  const ordered = [...lines.filter((line) => line.held), ...lines.filter((line) => !line.held)];
+  const kept = [];
+  for (const [index, line] of ordered.entries()) {
+    if (renderNoteLines([...kept, line], ordered.length - index - 1).length > room) break;
+    kept.push(line);
+  }
+  return kept;
+}
+function renderNoteLines(list, left) {
+  const held = list.filter((line) => line.held), context = list.filter((line) => !line.held);
+  return [
+    ...held.length ? [HELD_NOTES_HEADING, ...held.map((line) => line.line)] : [],
+    ...context.length ? [CONTEXT_NOTES_HEADING, ...context.map((line) => line.line)] : [],
+    ...left ? [notesLeftOut(left)] : []
+  ].join("\n");
+}
 const TAKEN_HOOK_NOTE = "Prism closed each of these gates as it gave you the answer, so none needs a resolve operation.";
 async function takeListed(projectRoot, environment, hookInput, gates, approvals) {
   if (!gates.length && !approvals.length) return;
@@ -235,11 +288,13 @@ async function main(input) {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("deliver-gate-answers", main);
+  await runHookCommand("deliver-gate-answers", main, hookText);
 }
 export {
+  answerNotesText,
   deliverGateAnswers,
   hookText,
+  notesLeftOut,
   openGates,
   sessionGates
 };

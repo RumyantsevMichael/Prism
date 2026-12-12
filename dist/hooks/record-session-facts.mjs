@@ -13,7 +13,7 @@ import {
 import { agentModelDirectory, writeAgentModel } from "../server/session/agent-models.mjs";
 import { codexSessionDirectory, writeCodexSession } from "../server/session/agent-harnesses.mjs";
 import { holderOf } from "../server/workflow/slice-claims.mjs";
-import { apartLines, runHookCommand } from "../server/hook-relay.mjs";
+import { apartLines, normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 import { releaseNotice } from "../server/machine-environment.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const CONTEXT_EVENTS = /* @__PURE__ */ new Set(["SessionStart", "UserPromptSubmit"]);
@@ -37,7 +37,7 @@ async function recordSessionFacts({
 } = {}) {
   const inputText = await readHookInput(input);
   const parsedInput = JSON.parse(inputText);
-  const hookInput = { ...parsedInput };
+  const hookInput = normalizeHookInput({ ...parsedInput });
   if (typeof hookInput.cwd === "string" && path.isAbsolute(hookInput.cwd)) {
     try {
       hookInput.cwd = await realpath(hookInput.cwd);
@@ -46,14 +46,24 @@ async function recordSessionFacts({
   }
   let capture = await (adapter || createCodexHostAdapter()).capture({ hookInput, environment });
   let claudeCodeSessionDigest = null;
-  if (!adapter && !capture.record && (capture.reasonCode === HOST_FACT_REASON.HOST_METADATA_UNAVAILABLE || capture.reasonCode === HOST_FACT_REASON.NO_PROJECT_ROOT && !Object.hasOwn(hookInput, "cwd")) && typeof environment.CLAUDE_PROJECT_DIR === "string" && environment.CLAUDE_PROJECT_DIR.trim() && !environment.CODEX_VERSION && !Object.hasOwn(hookInput, "turn_id") && !Object.hasOwn(hookInput, "subagent")) {
+  if (!adapter && !capture.record && (capture.reasonCode === HOST_FACT_REASON.HOST_METADATA_UNAVAILABLE || capture.reasonCode === HOST_FACT_REASON.NO_PROJECT_ROOT && !Object.hasOwn(hookInput, "cwd")) && typeof environment.CLAUDE_PROJECT_DIR === "string" && environment.CLAUDE_PROJECT_DIR.trim() && !environment.CODEX_VERSION && !Object.hasOwn(hookInput, "turn_id") && !Object.hasOwn(hookInput, "subagent") && !hookInput.antigravity) {
     capture = await createClaudeCodeHostAdapter().capture({ hookInput, environment });
     if (typeof hookInput.session_id === "string" && hookInput.session_id.trim() && !hookInput.agent_id) {
       claudeCodeSessionDigest = createSessionCorrelationKey(hookInput.session_id);
     }
   }
-  const model = capture.record?.host?.model;
-  if (model && !hookInput.agent_id) {
+  const model = capture.record?.host?.model ?? (hookInput.antigravity && typeof hookInput.model === "string" ? hookInput.model : null);
+  let antigravitySubagent = false;
+  if (hookInput.antigravity) {
+    const { antigravityLinkDirectory, resolvePendingAntigravitySpawn } = await import("../server/workflow/call-agent.mjs");
+    const link = await resolvePendingAntigravitySpawn({
+      childConversationId: hookInput.conversationId,
+      workspacePaths: hookInput.workspacePaths,
+      directory: antigravityLinkDirectory({ ...process.env, ...environment })
+    }).catch(() => null);
+    antigravitySubagent = link?.isSubagent === true;
+  }
+  if (model && !hookInput.agent_id && !antigravitySubagent && typeof hookInput.session_id === "string" && hookInput.session_id.trim()) {
     await writeAgentModel({ holder: holderOf(hookInput.session_id), model, directory: agentModelDirectory({ ...process.env, ...environment }) }).catch(() => {
     });
   }
@@ -91,7 +101,7 @@ async function hookText(input) {
   try {
     const text = await readHookInput(input);
     try {
-      event = JSON.parse(text)?.hook_event_name;
+      event = normalizeHookInput(JSON.parse(text))?.hook_event_name;
     } catch {
     }
     hookOutput = (await recordSessionFacts({ input: Readable.from([text]) })).hookOutput;
@@ -108,7 +118,7 @@ async function main(input) {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("record-session-facts", main);
+  await runHookCommand("record-session-facts", main, hookText);
 }
 export {
   hookText,

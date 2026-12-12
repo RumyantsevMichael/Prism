@@ -1081,6 +1081,22 @@ async function readCoordinationState({ projectRoot, initiative }) {
   const resolved = await resolveState(projectRoot, initiative);
   return publicStateResult(resolved, await loadState(resolved.path));
 }
+async function withAnswerNotes(projectRoot, initiative, read) {
+  const pending = read?.state?.pending;
+  if (!Array.isArray(pending) || !pending.some((gate) => isRecord(gate) && isRecord(gate.answer))) return read;
+  const { answerNotes } = await import("./store-artifacts.mjs");
+  const gates = [];
+  for (const gate of pending) {
+    if (!isRecord(gate) || !isRecord(gate.answer)) {
+      gates.push(gate);
+      continue;
+    }
+    const documents = Array.isArray(gate.artifacts) ? gate.artifacts.filter((item) => typeof item === "string") : [];
+    const notes = await answerNotes(projectRoot, { target: `gate:${initiative}/${gate.id}`, askedAt: gate.askedAt ?? null, answeredAt: gate.answer.answeredAt ?? null, documents });
+    gates.push(notes.length ? { ...gate, answer: { ...gate.answer, notes } } : gate);
+  }
+  return { ...read, state: { ...read.state, pending: gates } };
+}
 async function validateCoordinationState({ projectRoot, initiative }) {
   return readCoordinationState({ projectRoot, initiative });
 }
@@ -1591,5 +1607,6 @@ export {
   recordPersonAction,
   updateCoordinationState,
   validEarlierName,
-  validateCoordinationState
+  validateCoordinationState,
+  withAnswerNotes
 };

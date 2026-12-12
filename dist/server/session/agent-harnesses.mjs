@@ -5,14 +5,14 @@ import path from "node:path";
 import { prepareDirectory, reviewAppDirectory } from "../review/review-app-discovery.mjs";
 import { renameWhenFree } from "../workflow/artifact-store.mjs";
 import { hostDefinition } from "./launch-hosts.mjs";
-const HARNESS_PATTERN = /^(claude-code|codex|acp-[a-z0-9][a-z0-9-]{0,39})$/;
+const HARNESS_PATTERN = /^(claude-code|codex|antigravity|acp-[a-z0-9][a-z0-9-]{0,39})$/;
 const isHarness = (value) => typeof value === "string" && HARNESS_PATTERN.test(value);
 function harnessLabel(harness, env = process.env) {
   if (!isHarness(harness)) return null;
   try {
-    return hostDefinition(harness, env)?.label ?? harness;
+    return hostDefinition(harness, env)?.label ?? (harness === "antigravity" ? "Antigravity" : harness);
   } catch {
-    return harness;
+    return harness === "antigravity" ? "Antigravity" : harness;
   }
 }
 function agreedHarness(facts) {

@@ -55,6 +55,10 @@ function callSessionId(metadata) {
   for (const value of [metadata?.sessionId, codexTurnMetadata(metadata)?.session_id]) if (typeof value === "string" && value.trim()) return value;
   return null;
 }
+function withCallSessionHolder(sessionId, run) {
+  const holder = typeof sessionId === "string" && sessionId.trim() ? digestHolder(sessionId.trim()) : null;
+  return holder ? callSession.run(holder, run) : run();
+}
 function withCallSession(metadata, run) {
   const holder = digestHolder(callSessionId(metadata));
   return holder ? callSession.run(holder, run) : run();
@@ -269,5 +273,6 @@ export {
   takeLostClaims,
   withCallFacts,
   withCallSession,
+  withCallSessionHolder,
   withClaimAgent
 };

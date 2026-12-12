@@ -17,9 +17,10 @@ async function writeComputer(projectRoot, env = process.env) {
   const found = (host) => hosts.some((item) => item.host === host && item.available);
   const claude = found("claude-code");
   const codex = found("codex");
-  if (!claude && !codex) return null;
+  const antigravity = found("antigravity");
+  if (!claude && !codex && !antigravity) return null;
   const [machine, account] = await Promise.all([thisMachine(env), thisClaudeAccount(env)]);
-  const record = { schemaVersion: SCHEMA_VERSION, machine: { id: machine.id, host: machine.host }, account, can: { wake: claude && account !== null, newSession: claude || codex }, seenAt: (/* @__PURE__ */ new Date()).toISOString() };
+  const record = { schemaVersion: SCHEMA_VERSION, machine: { id: machine.id, host: machine.host }, account, can: { wake: claude && account !== null, newSession: claude || codex || antigravity }, seenAt: (/* @__PURE__ */ new Date()).toISOString() };
   await writeRecord(projectRoot, { kind: "computer", id: machine.id }, `${JSON.stringify(record, null, 2)}
 `);
   return record;

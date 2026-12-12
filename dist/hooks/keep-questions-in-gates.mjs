@@ -8,7 +8,7 @@ import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
 import { sessionGates } from "./deliver-gate-answers.mjs";
-import { runHookCommand } from "../server/hook-relay.mjs";
+import { normalizeHookInput, runHookCommand } from "../server/hook-relay.mjs";
 const MAX_HOOK_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_LISTED_GATES = 5;
 const MAX_QUESTION_CHARACTERS = 160;
@@ -35,9 +35,19 @@ async function approvalGates(projectRoot, session, environment) {
   }
 }
 async function keepQuestionsInGates({ input = process.stdin, environment = process.env, directory } = {}) {
-  const hookInput = JSON.parse(await readHookInput(input));
+  const hookInput = normalizeHookInput(JSON.parse(await readHookInput(input)));
   if (hookInput.hook_event_name && hookInput.hook_event_name !== "PreToolUse") return null;
-  const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: hookInput.session_id });
+  let sessionId = hookInput.session_id;
+  if (hookInput.antigravity && typeof hookInput.conversationId === "string" && hookInput.conversationId.trim()) {
+    const { antigravityLinkDirectory, resolvePendingAntigravitySpawn } = await import("../server/workflow/call-agent.mjs");
+    const link = await resolvePendingAntigravitySpawn({
+      childConversationId: hookInput.conversationId,
+      workspacePaths: hookInput.workspacePaths,
+      directory: antigravityLinkDirectory({ ...process.env, ...environment })
+    }).catch(() => null);
+    if (link?.rootConversationId) sessionId = link.rootConversationId;
+  }
+  const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: sessionId });
   if (!session) return null;
   const folder = typeof hookInput.cwd === "string" && path.isAbsolute(hookInput.cwd) ? hookInput.cwd : environment.CLAUDE_PROJECT_DIR;
   if (!folder) return null;
@@ -76,7 +86,7 @@ async function main(input) {
 }
 const modulePath = fileURLToPath(import.meta.url);
 if (process.argv[1] && modulePath === path.resolve(process.argv[1])) {
-  await runHookCommand("keep-questions-in-gates", main);
+  await runHookCommand("keep-questions-in-gates", main, hookText);
 }
 export {
   hookText,

@@ -14,8 +14,8 @@ const MAX_ARGS = 32;
 const MAX_ENV = 32;
 const MAX_TEXT = 2e3;
 const MAX_FILE_BYTES = 1024 * 1024;
-const OWN_INTEGRATION_IDS = /* @__PURE__ */ new Set(["claude-acp", "codex-acp"]);
-const OWN_INTEGRATION_REASON = "Prism runs Claude Code and Codex through its own integrations.";
+const OWN_INTEGRATION_IDS = /* @__PURE__ */ new Set(["claude-acp", "codex-acp", "antigravity-acp"]);
+const OWN_INTEGRATION_REASON = "Prism runs Claude Code, Codex, and Antigravity through its own integrations.";
 const isAcpHost = (host) => typeof host === "string" && ACP_HOST_PATTERN.test(host);
 function declarationFile(env = process.env) {
   if (env.PRISM_ACP_AGENTS) return path.resolve(env.PRISM_ACP_AGENTS);

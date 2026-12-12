@@ -29,6 +29,14 @@ const HOSTS = Object.freeze([
       args: Object.freeze(["app-server"]),
       client: Object.freeze({ clientInfo: Object.freeze({ name: "prism-options", version: "1" }), capabilities: Object.freeze({ experimentalApi: true }) })
     })
+  }),
+  Object.freeze({
+    host: "antigravity",
+    label: "Antigravity",
+    executable: "agy",
+    optionsRead: Object.freeze({
+      args: Object.freeze(["acp"])
+    })
   })
 ]);
 const STRIPPED_VARIABLES = Object.freeze([
@@ -41,7 +49,16 @@ const STRIPPED_VARIABLES = Object.freeze([
   "CLAUDE_PROJECT_DIR",
   "CLAUDE_PLUGIN_ROOT",
   "CLAUDE_PLUGIN_DATA",
-  "CODEX_THREAD_ID"
+  "CODEX_THREAD_ID",
+  "ANTIGRAVITY_CONVERSATION_ID",
+  "ANTIGRAVITY_SESSION_ID",
+  "ANTIGRAVITY_PLUGIN_ROOT",
+  "ANTIGRAVITY_PLUGIN_DATA",
+  "ANTIGRAVITY_REMOTE",
+  "JETSKI_REMOTE_AGENT",
+  "JULES_SESSION_ID",
+  "PLUGIN_ROOT",
+  "PLUGIN_DATA"
 ]);
 const CLAUDE_FLAGS = Object.freeze(["--input-format", "stream-json", "--output-format", "stream-json", "--permission-mode", "auto", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]);
 const CODEX_POLICY = Object.freeze({ approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandbox: "workspace-write" });
@@ -229,6 +246,10 @@ function hostArguments({ host, hostSessionId, resume, coordinator = null, access
     return ["-p", "--verbose", resume ? "--resume" : "--session-id", hostSessionId, ...readOnly(access2) ? claudeReadOnly(deniedOf(deniedRoots), requiredConfig(mcpConfig)) : [...CLAUDE_FLAGS, "--append-system-prompt", LAUNCH_NOTE], ...model === null ? [] : ["--model", model], ...effort === null ? [] : ["--effort", effort]];
   }
   if (host === "codex") return ["app-server"];
+  if (host === "antigravity") {
+    if (readOnly(access2)) throw new Error("Antigravity does not support read-only format migration runs yet.");
+    return ["acp"];
+  }
   if (acp) return [...acp.args];
   throw new Error(`Unknown host ${host}.`);
 }
@@ -342,13 +363,14 @@ function resumeCommandOf(host, hostSessionId, env = process.env, { access: acces
   if (!validHostSessionId(hostSessionId)) return null;
   if (host === "claude-code") return `claude --resume ${hostSessionId}`;
   if (host === "codex") return `codex resume --sandbox ${readOnly(access2) ? "read-only" : CODEX_POLICY.sandbox} ${hostSessionId}`;
+  if (host === "antigravity") return `agy --conversation ${hostSessionId}`;
   const template = isAcpHost(host) ? acpHostDefinition(host, env)?.acp.resumeCommand : null;
   return template ? template.replaceAll("{session}", hostSessionId) : null;
 }
 function strippedEnvironment(env) {
   const result = { ...env };
   for (const name of [...STRIPPED_VARIABLES, MIGRATION_SCOPE_VARIABLE, MIGRATION_PROJECT_VARIABLE]) delete result[name];
-  for (const name of Object.keys(result)) if (GIT_SETTING.test(name) || name === STORE_GIT_VARIABLE) delete result[name];
+  for (const name of Object.keys(result)) if (GIT_SETTING.test(name) || name === "GIT_CONFIG_PARAMETERS" || name === STORE_GIT_VARIABLE) delete result[name];
   return result;
 }
 function hostEnvironment(env, launchId, migrationRun = null, project = null, acp = null) {
@@ -474,19 +496,23 @@ function hostConversation(host, { initiative = null, migrationRun = null, access
     inputOpen = false;
     closeInput();
   };
-  if (host !== "claude-code" && host !== "codex" && !acp) throw new Error(`Unknown host ${host}.`);
-  if (acp && typeof initiative !== "string") throw new Error("An ACP agent runs only an initiative's orchestration.");
+  if (host !== "claude-code" && host !== "codex" && host !== "antigravity" && !acp) throw new Error(`Unknown host ${host}.`);
+  if (host === "antigravity" && readOnly(access2)) throw new Error("Antigravity does not support read-only format migration runs yet.");
+  if (host !== "antigravity" && acp && typeof initiative !== "string") throw new Error("An ACP agent runs only an initiative's orchestration.");
   const handle = host === "claude-code" ? claudeHandler() : host === "codex" ? codexHandler() : acpConversation({
-    label: acp.label,
-    autoMode: acp.autoMode,
+    label: acp?.label ?? "Antigravity",
+    autoMode: acp?.autoMode ?? null,
+    pluginBacked: host === "antigravity",
     initiative,
     checkout,
     hostSessionId,
     resume,
     coordinator: coordinatorOf(coordinator),
     answeredGate,
-    env: acp.env,
-    launch: acp.launch,
+    asker,
+    askerAnswered,
+    env: acp?.env ?? process.env,
+    launch: acp?.launch ?? null,
     facts,
     write,
     close,

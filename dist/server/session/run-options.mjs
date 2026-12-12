@@ -109,11 +109,11 @@ function forgetRunOptions() {
   reports.clear();
 }
 function keptReport(resolved, { checkout, env, provider, acp = null, model = null }) {
-  const key = JSON.stringify([resolved.host, resolved.executable, checkout, provider, ...acp ? [acp.args, acp.env, model] : []]);
+  const key = JSON.stringify([resolved.host, resolved.executable, checkout, provider, ...acp ? [acp.args, acp.env, model, Boolean(acp.pluginBacked)] : []]);
   const kept = reports.get(key);
   if (kept && (kept.expires === null || Date.now() < kept.expires)) return kept.promise;
   const entry = { expires: null, promise: null };
-  const read = acp ? readAcpOptions({ label: resolved.label, command: resolved.command, prefix: resolved.prefix, acp }, { checkout, env, model, timeoutMs: readTimeoutMs(env) }) : readHost(resolved, { checkout, env, provider });
+  const read = acp ? readAcpOptions({ label: resolved.label, command: resolved.command, prefix: resolved.prefix, pluginBacked: Boolean(acp.pluginBacked), acp }, { checkout, env, model, timeoutMs: readTimeoutMs(env) }) : readHost(resolved, { checkout, env, provider });
   entry.promise = read.then((raw) => {
     if (reports.get(key) === entry) {
       if (raw.state === "ready" && !raw.modelsError) entry.expires = Date.now() + REPORT_TTL_MS;
@@ -460,11 +460,48 @@ function buildAcpReport(definition, { purpose, model, effort, typed }, raw, exec
   const source = { program: label, executable, version: ready ? versionOf(raw.version) : null };
   return { host, label, state: ready ? "ready" : raw.state === "sign-in" ? "sign-in" : "failed", reason, source, options };
 }
+const ANTIGRAVITY_AGENT_TIERS = Object.freeze([
+  { value: "flash_lite", name: "Flash Lite", description: "Fast, lightweight model tier for Antigravity subagents." },
+  { value: "flash", name: "Flash", description: "Balanced model tier for Antigravity subagents." },
+  { value: "pro", name: "Pro", description: "Capable reasoning model tier for Antigravity subagents." }
+]);
+function buildAntigravityAgentsReport(definition, { model, effort, typed }, executable) {
+  const { host, label } = definition;
+  const listed = model === null ? null : ANTIGRAVITY_AGENT_TIERS.find((entry) => entry.value === model) ?? null;
+  let modelChoice;
+  if (model === null || listed) modelChoice = offered(model);
+  else if (typed) modelChoice = { value: model, state: "typed", reason: choiceReasons.typed(label) };
+  else modelChoice = notOffered(model, choiceReasons.model(label, model));
+  const effortChoice = effort === null ? offered(null) : notOffered(effort, acpReasons.childEffort(label, effort));
+  return {
+    host,
+    label,
+    state: "ready",
+    reason: null,
+    source: { program: label, executable, version: null },
+    options: [
+      { id: "model", name: "Model", kind: "model", values: [hostDefault("The coordinator's model (inherit)."), ...ANTIGRAVITY_AGENT_TIERS], chosen: modelChoice, reportedNone: false },
+      { id: "effort", name: "Effort", kind: "effort", values: [hostDefault("Antigravity chooses the effort of its own child agents.")], chosen: effortChoice }
+    ]
+  };
+}
 async function readRunOptions({ host, purpose, provider = null, model = null, effort = null, typed = false, checkout, env = process.env }) {
   const selection = checkedSelection({ host, purpose, provider, model, effort, typed }, env);
   const { definition } = selection;
   const resolved = await resolveHost(definition.host, env);
   if (!resolved?.available) return { host: definition.host, label: definition.label, state: "unavailable", reason: resolved?.reason ?? `${definition.label} was not found.`, source: null, options: [] };
+  if (definition.host === "antigravity") {
+    if (selection.purpose === "agents") {
+      return buildAntigravityAgentsReport(definition, selection, resolved.executable);
+    }
+    const { antigravityPluginStatus } = await import("../review/harness-plugins.mjs");
+    const plugin = await antigravityPluginStatus(env);
+    if (plugin.state !== "ready") {
+      return { host: definition.host, label: definition.label, state: "failed", reason: plugin.reason, source: { program: definition.label, executable: resolved.executable, version: null }, options: [] };
+    }
+    const raw2 = await keptReport(resolved, { checkout, env, provider: null, acp: { args: definition.optionsRead.args, env: {}, pluginBacked: true }, model: selection.model });
+    return buildAcpReport(definition, selection, raw2, resolved.executable);
+  }
   if (definition.acp) {
     const acp = definition.acp;
     const raw2 = await keptReport(resolved, { checkout, env, provider: null, acp: { args: acp.args, env: acp.env }, model: selection.purpose === "coordinator" ? selection.model : null });

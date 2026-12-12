@@ -1,4 +1,5 @@
 // Generated from src/server/review/review-app-server.mts by scripts/native-build/compile.mjs.
+import { withAnswerReader } from "../workflow/note-deliveries.mjs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { realpathSync } from "node:fs";
@@ -1041,7 +1042,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
     }
     return pathname.startsWith(viewerPrefix()) ? `<viewer>${pathname.slice(viewerPrefix().length)}` : pathname.startsWith("/control/") ? pathname : "<other>";
   };
-  const server = createServer((request, response) => withFetchlessReads(() => outsideToolCall(async () => {
+  const server = createServer((request, response) => withAnswerReader(null, () => withFetchlessReads(() => outsideToolCall(async () => {
     const started = performance.now();
     response.once("finish", () => {
       const ms = performance.now() - started;
@@ -1153,7 +1154,7 @@ async function serveReviewApp({ directory, openBrowser: browserOpener = openBrow
         send(response, error.status ?? 400, error.message);
       }
     }
-  })));
+  }))));
   server.on("clientError", (error, socket) => {
     const pending = socket._httpMessage;
     if (pending && !pending.writableFinished && !pending.destroyed) {
