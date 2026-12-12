@@ -279,7 +279,7 @@ async function artifactSources(root, { refusing = storeRefusing, paths = null } 
   return { config, locations, store, storeType };
 }
 async function checkTargets(root, store, targets, { appliedMigration, refusing = storeRefusing, startRuns = true, complete = false } = {}) {
-  const { allRuns, appliedMigrationIds, migrationStates, startMigrationRuns } = await import("./migration-runs.mjs");
+  const { allRuns, appliedMigrationIds, locatedArtifacts, migrationStates, startMigrationRuns } = await import("./migration-runs.mjs");
   if (appliedMigration === void 0) {
     const applied = await refusing(() => appliedMigrationIds(root));
     appliedMigration = (id) => applied.has(id);
@@ -306,7 +306,7 @@ async function checkTargets(root, store, targets, { appliedMigration, refusing =
     artifacts.push({ path: target.path, scope: target.scope, type: target.type, version: result.version, conforms: result.conforms, findings: result.findings, unknowns: result.unknowns, earlierFormat: result.earlierFormat, migration: null, ...target.type === "requirements" ? { warnings: implementationText(bytes) } : {} });
   }
   if (!artifacts.length) return artifacts;
-  const checked2 = artifacts.map((artifact, index) => ({ ...artifact, formatVersion: artifact.version, version: versions[index] }));
+  const checked2 = await locatedArtifacts(root, artifacts.map((artifact, index) => ({ ...artifact, formatVersion: artifact.version, version: versions[index] })));
   const states = migrationStates(await refusing(() => allRuns(root)), checked2);
   for (const [index, state] of states.entries()) artifacts[index].migration = state;
   if (startRuns && complete) {

@@ -8,7 +8,7 @@ import { artifactLocations, artifactTypeOf } from "./artifact-check.mjs";
 import { artifactAddress } from "./artifact-paths.mjs";
 import { newStatus } from "./artifact-status.mjs";
 import { dropReportedFindings } from "./format-findings.mjs";
-import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, followingRun, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
+import { OPEN_STATUSES, allRuns, appliedMigrationIds, artifactName, askingMigrations, followingRun, recordRefusal, requireOpen, scopeInputOf, settledRunLaunches, shownMigration, storeLocationOf, storedRun, withProposalLock, withRunLock, writeRun } from "./migration-runs.mjs";
 import { commitStoreFiles, syncRecordStoreNow } from "./record-store-sync.mjs";
 import { applyStoreRun, storeArtifactCopy, storeSyncBase } from "./store-artifacts.mjs";
 import { normalizeStatement, splitStatements } from "./statements.mjs";
@@ -55,6 +55,10 @@ const isRecord = (value) => value !== null && typeof value === "object" && !Arra
 const formatOf = (type) => ARTIFACT_FORMATS.filter((entry) => entry.type === type).at(-1);
 const label = (entry) => entry.scope === null ? entry.path : `${entry.path} in scope ${entry.scope.label}`;
 const named = ({ path: file, scope }) => ({ path: file, scope });
+const namedAt = (kinds, entry) => {
+  const location = storeLocationOf(kinds, entry);
+  return location === null ? named(entry) : { ...named(entry), location };
+};
 const sameScope = (left, right) => (left?.label ?? null) === (right?.label ?? null);
 const versionOf = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 function relativePath(value, name) {
@@ -606,8 +610,8 @@ async function proposed(input) {
       id: earlier?.id ?? `migration-${randomBytes(8).toString("hex")}`,
       run: run.id,
       type,
-      source: named(source),
-      target: named(target),
+      source: namedAt(artifactKinds(config), source),
+      target: namedAt(artifactKinds(config), target),
       separateSource,
       summary: given.summary,
       diff: unifiedDiff(source.text, content, { from: `a/${source.path}`, to: `b/${target.path}` }),
@@ -644,7 +648,9 @@ function settledTarget(run, target) {
   throw fail("migration_failed", `${label(target)} failed in the format migration run ${run.id}: ${held.outcome.reason} No other source can be migrated into it in the run.`, { run: run.id, path: target.path });
 }
 const storeKindOfPath = (config, file) => artifactAddress(artifactKinds(config), file)?.kind ?? null;
-const proposedDigest = (migration) => versionOf(Buffer.from(JSON.stringify([migration.type, migration.source, migration.target, migration.separateSource, migration.content, migration.conflicts, migration.leftovers, migration.points.map(pointDetail), migration.versions]), "utf8"));
+const digestOf = (migration, entry) => versionOf(Buffer.from(JSON.stringify([migration.type, entry(migration.source), entry(migration.target), migration.separateSource, migration.content, migration.conflicts, migration.leftovers, migration.points.map(pointDetail), migration.versions]), "utf8"));
+const proposedDigest = (migration) => digestOf(migration, ({ location, ...entry }) => typeof location === "string" ? { location, scope: entry.scope } : entry);
+const unchangedSinceProposal = (migration) => migration.digest === proposedDigest(migration) || migration.digest === digestOf(migration, ({ location, ...entry }) => entry);
 const entriesFor = (type, text) => entriesOf(type, text);
 const POINT_CHOICES = Object.freeze({ entry: ["same", "target", "source"], conflict: ["target", "source"] });
 function recommendedChoice(kind, recommendation) {
@@ -701,6 +707,7 @@ function placed(config, migration) {
   const sourceStore = hasStore && storePath(config, migration.source.path);
   for (const [name, entry, store] of [["source", migration.source, sourceStore], ["target", migration.target, targetStore]]) {
     if (store !== (entry.scope !== null)) throw fail("record_invalid", `The ${name} of the format migration ${migration.id} is placed where Prism does not keep ${entry.path}.`, { id: migration.id });
+    if (entry.location !== void 0 && storeLocationOf(artifactKinds(config), entry) !== entry.location) throw fail("record_invalid", `The ${name} of the format migration ${migration.id} names a store file that ${entry.path} does not name in this checkout.`, { id: migration.id });
   }
   const separate = !(migration.source.path === migration.target.path && sameScope(migration.source.scope, migration.target.scope) && sourceStore === targetStore);
   if (migration.separateSource !== separate) throw fail("record_invalid", `The format migration ${migration.id} does not say whether its source is separate as its paths do.`, { id: migration.id });
@@ -710,7 +717,7 @@ async function checkGroupRecords(root, run, migrations) {
   const config = await readWorkflowConfig(root);
   for (const migration of migrations) {
     placed(config, migration);
-    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism applies none of the run's remaining migrations; propose it again.`, { id: migration.id });
+    if (!unchangedSinceProposal(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism applies none of the run's remaining migrations; propose it again.`, { id: migration.id });
   }
 }
 async function applyGroup(root, run, migrations, at, applied = /* @__PURE__ */ new Set()) {
@@ -723,7 +730,7 @@ async function applyGroup(root, run, migrations, at, applied = /* @__PURE__ */ n
   const stale = [];
   for (const migration of migrations) {
     const { sourceStore, targetStore } = placed(config, migration);
-    if (migration.digest !== proposedDigest(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism did not apply it; propose it again.`, { id: migration.id });
+    if (!unchangedSinceProposal(migration)) throw fail("record_invalid", `The format migration ${migration.id} of the run ${run.id} changed after its proposal was checked, so Prism did not apply it; propose it again.`, { id: migration.id });
     const readOf = (entry, store2) => readArtifact(root, config, { path: entry.path, ...store2 ? scopeInputOf(entry.scope) : {} }, { store: store2 });
     const source = await readOf(migration.source, sourceStore);
     const target = migration.separateSource ? await readOf(migration.target, targetStore) : source;

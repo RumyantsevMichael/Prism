@@ -6,7 +6,8 @@ import { writeAtomically } from "./artifact-store.mjs";
 import { listFormatMigrationRecords, locateRecord, readRecord, removeRecord, storeWritesRefused, withRecordLock, writeRecord } from "./record-store.mjs";
 import { syncRecordStoreNow } from "./record-store-sync.mjs";
 import { parseStoreJson } from "./store-json.mjs";
-import { readWorkflowConfig } from "./workflow-config.mjs";
+import { artifactAddress, artifactLocation, artifactPathOf, locationArtifact } from "./artifact-paths.mjs";
+import { artifactKinds, readWorkflowConfig } from "./workflow-config.mjs";
 import { execGit } from "../git.mjs";
 const RUN_ID = /^run-[0-9a-f]{16}$/;
 const RUN_STATUSES = Object.freeze(["starting", "running", "waiting-for-host", "asking", "continuing", "applied", "failed", "partly-applied"]);
@@ -32,7 +33,8 @@ const labelOf = (scope) => scope?.label ?? null;
 const runKey = (id) => ({ kind: "format-migration", id });
 const serialize = (record) => `${JSON.stringify(record, null, 2)}
 `;
-const sameArtifact = (left, right) => left.path === right.path && labelOf(left.scope) === labelOf(right.scope);
+const placeOf = (entry) => typeof entry.location === "string" ? entry.location : entry.path;
+const sameArtifact = (left, right) => placeOf(left) === placeOf(right) && labelOf(left.scope) === labelOf(right.scope);
 const artifactName = (entry) => entry.scope === null || entry.scope === void 0 ? entry.path : `${entry.path} in scope ${entry.scope.label}`;
 async function storeRefusing(action) {
   try {
@@ -45,15 +47,62 @@ async function storeRefusing(action) {
     throw error;
   }
 }
+const SCOPE_KINDS = /* @__PURE__ */ new Set(["workspace", "repository", "component"]);
+const isStoreEntry = (value) => isRecord(value) && typeof value.path === "string" && isRecord(value.scope) && typeof value.scope.label === "string" && SCOPE_KINDS.has(value.scope.kind);
+async function kindsOf(root) {
+  try {
+    return artifactKinds(await readWorkflowConfig(root));
+  } catch {
+    return null;
+  }
+}
+function storeLocationOf(kinds, entry) {
+  if (!kinds || !isStoreEntry(entry)) return null;
+  const address = artifactAddress(kinds, entry.path);
+  return address ? artifactLocation(entry.scope, address) : null;
+}
+function mapStoreEntries(value, map) {
+  if (Array.isArray(value)) return value.map((item) => mapStoreEntries(item, map));
+  if (!isRecord(value)) return value;
+  const mapped = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapStoreEntries(item, map)]));
+  return isStoreEntry(mapped) ? map(mapped) : mapped;
+}
+function localized(kinds, record) {
+  if (!kinds) return record;
+  return mapStoreEntries(record, (entry) => {
+    if (typeof entry.location !== "string") {
+      const location = storeLocationOf(kinds, entry);
+      return location === null ? entry : { ...entry, location };
+    }
+    const named = locationArtifact(entry.location);
+    const own = named && named.scope.label === entry.scope.label ? artifactPathOf(kinds, named.kind, named.rest ?? "") : null;
+    return own === null || own === entry.path ? entry : { ...entry, path: own };
+  });
+}
+function located(kinds, record) {
+  if (!kinds) return record;
+  return mapStoreEntries(record, (entry) => {
+    if (typeof entry.location === "string") return entry;
+    const location = storeLocationOf(kinds, entry);
+    return location === null ? entry : { ...entry, location };
+  });
+}
+async function locatedArtifacts(projectRoot, checked) {
+  const kinds = await kindsOf(projectRoot);
+  return checked.map((artifact) => {
+    const location = storeLocationOf(kinds, artifact);
+    return location === null ? artifact : { ...artifact, location };
+  });
+}
 async function checkoutRunFile(root, id) {
-  const located = await locateRecord(root, runKey(id));
-  if (!located.target.startsWith(`${path.join(root, ".prism")}${path.sep}`)) return null;
-  const folder = path.dirname(located.target);
+  const located2 = await locateRecord(root, runKey(id));
+  if (!located2.target.startsWith(`${path.join(root, ".prism")}${path.sep}`)) return null;
+  const folder = path.dirname(located2.target);
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, ".gitignore"), "# Prism's format migration runs of this checkout, which stay on this machine.\n*\n", { flag: "wx" }).catch((error) => {
     if (error.code !== "EEXIST") throw error;
   });
-  return located.target;
+  return located2.target;
 }
 async function readRun(root, id) {
   if (typeof id !== "string" || !RUN_ID.test(id)) return null;
@@ -61,7 +110,7 @@ async function readRun(root, id) {
   if (read.bytes === null) return null;
   try {
     const record = parseStoreJson(read.bytes.toString("utf8"));
-    return wellFormed(record) && record.id === id ? record : null;
+    return wellFormed(record) && record.id === id ? localized(await kindsOf(root), record) : null;
   } catch {
     return null;
   }
@@ -70,7 +119,7 @@ const wellFormed = (record) => isRecord(record) && typeof record.id === "string"
 async function writeRun(root, record) {
   const file = await checkoutRunFile(root, record.id);
   if (file) await writeAtomically(file, serialize(record));
-  else await writeRecord(root, runKey(record.id), serialize(record));
+  else await writeRecord(root, runKey(record.id), serialize(located(await kindsOf(root), record)));
 }
 const withRunLock = (root, id, action) => withRecordLock(root, runKey(id), action, fail);
 const PROPOSAL_LOCK = "run-ffffffffffffffff";
@@ -82,11 +131,12 @@ async function storedRun(root, id) {
 }
 async function allRuns(root) {
   const found = [];
+  const kinds = await kindsOf(root);
   for (const { id, bytes } of await listFormatMigrationRecords(root)) {
     if (!RUN_ID.test(id)) continue;
     try {
       const record = parseStoreJson(bytes.toString("utf8"));
-      if (wellFormed(record) && record.id === id) found.push(record);
+      if (wellFormed(record) && record.id === id) found.push(localized(kinds, record));
     } catch {
     }
   }
@@ -95,21 +145,21 @@ async function allRuns(root) {
 const setKey = (type, scope, formatVersion) => JSON.stringify([type, labelOf(scope), formatVersion]);
 function findMigrationSets(runs, checked) {
   const held = /* @__PURE__ */ new Set();
-  for (const run of runs) for (const artifact of run.set.artifacts) held.add(JSON.stringify([run.set.type, run.set.formatVersion, artifact.path, labelOf(artifact.scope), artifact.version]));
+  for (const run of runs) for (const artifact of run.set.artifacts) held.add(JSON.stringify([run.set.type, run.set.formatVersion, placeOf(artifact), labelOf(artifact.scope), artifact.version]));
   const sets = /* @__PURE__ */ new Map();
   for (const artifact of checked) {
     if (artifact.conforms || !MIGRATED_TYPES.has(artifact.type)) continue;
-    if (held.has(JSON.stringify([artifact.type, artifact.formatVersion, artifact.path, labelOf(artifact.scope), artifact.version]))) continue;
+    if (held.has(JSON.stringify([artifact.type, artifact.formatVersion, placeOf(artifact), labelOf(artifact.scope), artifact.version]))) continue;
     const key = setKey(artifact.type, artifact.scope, artifact.formatVersion);
     if (!sets.has(key)) sets.set(key, { type: artifact.type, scope: artifact.scope, formatVersion: artifact.formatVersion, artifacts: [], earlier: true });
     const set = sets.get(key);
     if (set.artifacts.some((entry) => sameArtifact(entry, artifact))) continue;
-    set.artifacts.push({ path: artifact.path, scope: artifact.scope, version: artifact.version });
+    set.artifacts.push({ path: artifact.path, scope: artifact.scope, ...typeof artifact.location === "string" ? { location: artifact.location } : {}, version: artifact.version });
     if (!artifact.earlierFormat) set.earlier = false;
   }
   return [...sets.values()].map(({ earlier, ...set }) => ({ ...set, artifacts: set.artifacts.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0), cause: earlier ? "format-update" : "findings" }));
 }
-const runIdOf = (set) => `run-${createHash("sha256").update(JSON.stringify([set.type, labelOf(set.scope), set.formatVersion, set.artifacts.map((artifact) => [artifact.path, labelOf(artifact.scope), artifact.version])])).digest("hex").slice(0, 16)}`;
+const runIdOf = (set) => `run-${createHash("sha256").update(JSON.stringify([set.type, labelOf(set.scope), set.formatVersion, set.artifacts.map((artifact) => [placeOf(artifact), labelOf(artifact.scope), artifact.version])])).digest("hex").slice(0, 16)}`;
 let launcher = null;
 function setRunLauncher(value) {
   launcher = typeof value === "function" ? value : null;
@@ -460,12 +510,12 @@ async function endRun(root, id, reason, statuses = LIVE_STATUSES, { keepAsked = 
 }
 async function supersedeRuns(root, runs, checked) {
   const current = /* @__PURE__ */ new Map();
-  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, artifact.path, labelOf(artifact.scope)]), artifact);
+  for (const artifact of checked) if (!artifact.conforms && MIGRATED_TYPES.has(artifact.type)) current.set(JSON.stringify([artifact.type, placeOf(artifact), labelOf(artifact.scope)]), artifact);
   const ending = [];
   for (const run of runs) {
     if (!LIVE_STATUSES.has(run.status)) continue;
     const newer = (artifact) => Number(artifact.formatVersion) > Number(run.set.formatVersion);
-    const changed = run.set.artifacts.filter((held) => !held.outcome).map((held) => ({ held, artifact: current.get(JSON.stringify([run.set.type, held.path, labelOf(held.scope)])) })).filter(({ held, artifact }) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== held.version)).map(({ artifact }) => artifact);
+    const changed = run.set.artifacts.filter((held) => !held.outcome).map((held) => ({ held, artifact: current.get(JSON.stringify([run.set.type, placeOf(held), labelOf(held.scope)])) })).filter(({ held, artifact }) => artifact && (newer(artifact) || artifact.formatVersion === run.set.formatVersion && artifact.version !== held.version)).map(({ artifact }) => artifact);
     if (changed.length) ending.push({ run, changed, format: changed.some(newer) });
   }
   if (!ending.length) return [];
@@ -906,6 +956,7 @@ export {
   groupStates,
   launchMigrationRun,
   launchRunSession,
+  locatedArtifacts,
   migrationRunHost,
   migrationStates,
   questionPoints,
@@ -923,6 +974,7 @@ export {
   shownMigration,
   shownRun,
   startMigrationRuns,
+  storeLocationOf,
   storeRefusing,
   storedRun,
   takesAnswers,
