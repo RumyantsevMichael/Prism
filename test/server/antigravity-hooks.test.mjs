@@ -435,13 +435,26 @@ test("keep-runs-to-a-result supports Antigravity Stop contract including fullyId
   }
 });
 
-test("reviewAppReach detects antigravity-remote markers without triggering on plain ANTIGRAVITY_APP_DATA_DIR", () => {
-  assert.deepEqual(reviewAppReach({ ANTIGRAVITY_APP_DATA_DIR: "/opt/antigravity" }), { reachable: "unknown", source: "none" });
+test("reviewAppReach detects antigravity-remote markers without misclassifying launched sessions or generic DEVBOX/DEBOX shells", () => {
+  for (const unknownEnv of [
+    { ANTIGRAVITY_APP_DATA_DIR: "/opt/antigravity" },
+    { DEBOX: "1" },
+    { DEVBOX: "1" }
+  ]) {
+    assert.deepEqual(reviewAppReach(unknownEnv), { reachable: "unknown", source: "none" }, JSON.stringify(unknownEnv));
+  }
+  for (const launchedEnv of [
+    { PRISM_LAUNCH: "launch-0123456789abcdef", DEVBOX: "1" },
+    { PRISM_LAUNCH: "launch-0123456789abcdef", ANTIGRAVITY_APP_DATA_DIR: "/opt/antigravity", DEVBOX: "1" },
+    { PRISM_LAUNCH: "launch-0123456789abcdef", JULES_SESSION_ID: "remote-123" }
+  ]) {
+    assert.deepEqual(reviewAppReach(launchedEnv), { reachable: "reachable", source: "launched" }, JSON.stringify(launchedEnv));
+  }
   for (const remoteEnv of [
     { ANTIGRAVITY_REMOTE: "true" },
     { JETSKI_REMOTE_AGENT: "1" },
-    { DEBOX: "1" },
-    { DEVBOX: "1" },
+    { ANTIGRAVITY_APP_DATA_DIR: "/opt/antigravity", DEBOX: "1" },
+    { ANTIGRAVITY_APP_DATA_DIR: "/opt/antigravity", DEVBOX: "1" },
     { JULES_SESSION_ID: "remote-123" },
     { ANTIGRAVITY_CONVERSATION_ID: "v1/default/jetski_remote_agents_3p/abc" }
   ]) {

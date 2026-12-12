@@ -86,10 +86,11 @@ In Codex, trust the Prism hooks through `/hooks`, then start a new task.
 **Antigravity**
 
 ```bash
-agy plugin install path/to/prism
+git clone --branch package --depth 1 https://github.com/RumyantsevMichael/Prism.git prism
+agy plugin install ./prism
 ```
 
-Point `agy plugin install` at a built plugin checkout, or set up Antigravity from the review browser under **Settings** and **Harnesses**.
+You can delete the `./prism` folder afterwards, or set up Antigravity from the review browser under **Settings** and **Harnesses**.
 
 Then, in your project:
 

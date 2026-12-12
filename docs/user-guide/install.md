@@ -23,10 +23,11 @@ In Codex, trust the Prism hooks through `/hooks`, then start a new task.
 **Antigravity**
 
 ```bash
-agy plugin install path/to/prism
+git clone --branch package --depth 1 https://github.com/RumyantsevMichael/Prism.git prism
+agy plugin install ./prism
 ```
 
-Point `agy plugin install` at a built plugin checkout, or set up Antigravity from the review browser under **Settings** and **Harnesses**.
+You can delete the `./prism` folder after `agy plugin install` copies it into `~/.gemini/config/plugins/prism`, or set up Antigravity from the review browser under **Settings** and **Harnesses**.
 
 The first code analysis downloads a pinned runtime and model from Prism's GitHub release, so a restricted network only needs `github.com`.
 
@@ -38,6 +39,7 @@ The first code analysis downloads a pinned runtime and model from Prism's GitHub
 ```
 
 In Codex, run `codex plugin marketplace upgrade prism`, review changed hooks through `/hooks`, and start a new task.
+In Antigravity, clone the `package` branch again and run `agy plugin install ./prism`, or align it from Settings below.
 
 The review app can also do this for you: **Settings**, then **Harnesses**, lists the Prism plugin of Claude Code, Codex, and Antigravity and sets each up at the release of your personal Prism server after you confirm outside the browser, and the Settings button suggests it when a plugin's release differs, as the [review browser guide](review-browser.md#harnesses-in-settings) describes.
 A harness set up there takes its plugin from a catalog in Prism's own folder, so the commands above then move it only to the release that Prism last set up, and in Codex `codex plugin marketplace upgrade prism` no longer works, so align Codex from Settings instead.
@@ -57,6 +59,11 @@ Each release is also tagged `prism--v<version>`, such as `prism--v0.23.0`, and a
 
 ```bash
 codex plugin marketplace add RumyantsevMichael/Prism --ref prism--v<version>
+```
+
+```bash
+git clone --branch prism--v<version> --depth 1 https://github.com/RumyantsevMichael/Prism.git prism
+agy plugin install ./prism
 ```
 
 A pinned marketplace receives no updates, so add it again at a newer tag to move.
