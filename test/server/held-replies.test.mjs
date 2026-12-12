@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import test from "node:test";
 import { isolateGit, requirementFile } from "./fixtures/workspace-artifacts.mjs";
-import { INITIATIVE, PLAN, QUESTION, actionOf, apply, askQuestion, continueNow, continueOf, deliveryOf, listing, noteOf, noteTarget, personNote, posixOnly, questionTarget, reply, replyProject, result, sessionTargets } from "./fixtures/reply-continues.mjs";
+import { CLAUDE_SESSION, INITIATIVE, PLAN, QUESTION, actionOf, apply, askQuestion, continueNow, continueOf, deliveryOf, listing, noteOf, noteTarget, personNote, posixOnly, questionTarget, reply, replyProject, result, sessionTargets } from "./fixtures/reply-continues.mjs";
 import { pause, settled } from "./fixtures/wait.mjs";
 
 // Requirements: docs/requirements/note-answers.md §9, §10, §11, §12, §13.
@@ -81,7 +81,7 @@ test("clause 19: an answer that resumes the session is the one continuation, and
   await settled(() => s.starts(), (list) => list.length === 1);
   await pause(1000, "no second continuation may start for the held replies");
   assert.equal(s.starts().length, 1, "the answer's resume is the only continuation");
-  assert.deepEqual(s.runs("claude"), []);
+  assert.deepEqual(s.runs("claude").filter((run) => !run.argv.includes(CLAUDE_SESSION)), [], "no claude run starts beside the resume");
   const question = await noteOf(agent, questionNote);
   assert.deepEqual(carried(question.gate), [["Two days.", true], ["Or three.", true]]);
   const delivery = await deliveryOf(agent, note, "Two days.", holder);
