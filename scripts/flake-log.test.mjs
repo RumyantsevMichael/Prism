@@ -58,3 +58,8 @@ test("a flaky test's own issue is titled by its name and stays within GitHub's t
   assert.equal(testIssueTitle({ name: "clause 4: opens fast" }), "Flaky test: clause 4: opens fast");
   assert.ok(testIssueTitle({ name: "x".repeat(400) }).length <= 240);
 });
+
+test("the report names the failed jobs whose logs could not be read", () => {
+  const report = flakeReport({ flaky: [], days: 7, since: "2026-11-26T00:00:00Z", attempts: 3, failedAttempts: 1, now: "2026-12-03T01:00:00Z", unread: ["https://github.com/o/r/actions/runs/1/job/2"] });
+  assert.match(report, /The logs of 1 failed jobs could not be read, so their tests are missing: https:\/\/github\.com\/o\/r\/actions\/runs\/1\/job\/2/);
+});

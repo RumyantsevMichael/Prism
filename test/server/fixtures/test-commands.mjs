@@ -32,21 +32,19 @@ export const DESIGNER = agent("019a-design");
 export const IMPLEMENTER = agent("019a-implement");
 export const DISCOVERER = agent("019a-discover");
 
-/** A declaration like the components fixture's, with no Test command lines, so every command comes from discovery. */
+/** A declaration like the components fixture's, with no Test command lines, so every command comes from discovery; web depends on billing through its package.json. */
 export const UNCONFIGURED = [
   "## Components",
   "- billing: packages/billing",
-  "  - Depends on: shared",
   "- shared: packages/shared/",
   "- web: apps/web",
-  "  - Depends on: billing",
   "- docs: handbook",
   "- shared paths: package-lock.json, config/shared/",
   ""
 ].join("\n");
 
 export const BILLING_MANIFEST = `${JSON.stringify({ name: "billing", private: true, scripts: { test: "node ../../check.mjs billing" } }, null, 2)}\n`;
-export const WEB_MANIFEST = `${JSON.stringify({ name: "web", private: true, scripts: { test: "node ../../check.mjs web" } }, null, 2)}\n`;
+export const WEB_MANIFEST = `${JSON.stringify({ name: "web", private: true, scripts: { test: "node ../../check.mjs web" }, dependencies: { billing: "*" } }, null, 2)}\n`;
 
 /** A Git project whose components carry no test command, with package manifests in billing and web, and the root slice of the work initiative. */
 export async function discoveryProject(context, { config = workflow({ components: UNCONFIGURED, stack: null }), files = {} } = {}) {
@@ -98,7 +96,17 @@ export async function prismServer(context, root, { clientInfo = CODEX, env = {},
     waiting.get(message.id)(message);
     waiting.delete(message.id);
   });
-  defer(context, () => new Promise((resolve) => { child.once("exit", resolve); child.stdin.end(); }));
+  // A process that the server started and that outlives it may still hold the server's output pipes, which would keep this test process
+  // running until its file times out; so once the server exited, or failed to within 30 s and was killed, its pipes are closed here.
+  defer(context, async () => {
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      const timer = setTimeout(() => child.kill(), 30000);
+      child.once("exit", () => { clearTimeout(timer); resolve(); });
+      child.stdin.end();
+    });
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy();
+  });
   let id = 0;
   const send = (method, params) => new Promise((resolve) => {
     id += 1;
@@ -171,9 +179,13 @@ export async function coordination(root) {
 /** Answer a gate as the person does in the review app. */
 export async function answer(root, id, choice, note = null) {
   const { answerUserGate } = await import("../../../dist/server/workflow/state.mjs");
-  // The person answers on the machine of the server that asked, so the answer's record goes to that server's application folder.
+  // The person answers on the machine of the server that asked, so what the review page showed is kept in that server's application folder.
   const folder = applicationFolders.get(path.resolve(root));
-  return answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note, ...(folder ? { env: { ...process.env, PRISM_REVIEW_APP_DIR: folder } } : {}) });
+  if (!folder) return answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note });
+  const before = process.env.PRISM_REVIEW_APP_DIR;
+  process.env.PRISM_REVIEW_APP_DIR = folder;
+  try { return await answerUserGate({ projectRoot: root, initiative: INITIATIVE, id, choice, note }); }
+  finally { if (before === undefined) delete process.env.PRISM_REVIEW_APP_DIR; else process.env.PRISM_REVIEW_APP_DIR = before; }
 }
 
 /** The arguments of a discovery of billing's command, citing its package manifest. */

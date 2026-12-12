@@ -1,0 +1,70 @@
+# Install and update Prism
+
+## Install
+
+Prism runs on macOS and Linux (x64 and arm64) and Windows (x64).
+
+**Claude Code**
+
+```text
+/plugin marketplace add RumyantsevMichael/Prism
+/plugin install prism@prism
+```
+
+**Codex** 0.147.0 or later
+
+```bash
+codex plugin marketplace add RumyantsevMichael/Prism
+codex plugin add prism@prism
+```
+
+In Codex, trust the Prism hooks through `/hooks`, then start a new task.
+
+The first code analysis downloads a pinned runtime and model from Prism's GitHub release, so a restricted network only needs `github.com`.
+
+## Update
+
+```text
+/plugin marketplace update prism
+/plugin update prism@prism
+```
+
+In Codex, run `codex plugin marketplace upgrade prism`, review changed hooks through `/hooks`, and start a new task.
+
+The review app can also do this for you: **Settings**, then **Harnesses**, lists the Prism plugin of Claude Code and Codex and sets each up at the release of your personal Prism server after you confirm outside the browser, and the Settings button suggests it when a plugin's release differs, as the [review browser guide](review-browser.md#harnesses-in-settings) describes.
+A harness set up there takes its plugin from a catalog in Prism's own folder, so the commands above then move it only to the release that Prism last set up, and in Codex `codex plugin marketplace upgrade prism` no longer works, so align Codex from Settings instead.
+
+Both commands install the latest release, and an update moves you only when a new release is published.
+Your personal Prism server keeps the release it started with until it restarts, so run `node "<plugin folder>/dist/server/cli.mjs" restart-server` with the updated plugin's folder, such as `~/.claude/plugins/cache/prism/prism/<release>` in Claude Code, to move it at once, as the [review browser guide](review-browser.md) describes.
+Changes are listed in [CHANGELOG.md](../../CHANGELOG.md).
+Before 1.0, a minor release can include a breaking migration, and [Upgrading to managed records](upgrading-to-managed-records.md) covers the one in 0.10.0.
+
+## Pin a version
+
+Each release is also tagged `prism--v<version>`, such as `prism--v0.23.0`, and a marketplace added at that tag installs exactly that release:
+
+```text
+/plugin marketplace add RumyantsevMichael/Prism@prism--v<version>
+```
+
+```bash
+codex plugin marketplace add RumyantsevMichael/Prism --ref prism--v<version>
+```
+
+A pinned marketplace receives no updates, so add it again at a newer tag to move.
+
+## Enable Prism for a team
+
+Commit this to `.claude/settings.json` so Claude Code offers Prism to everyone in the project:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "prism": {
+      "source": { "source": "github", "repo": "RumyantsevMichael/Prism" }
+    }
+  },
+  "enabledPlugins": { "prism@prism": true }
+}
+```
+

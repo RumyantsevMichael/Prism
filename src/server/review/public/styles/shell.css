@@ -868,6 +868,24 @@ body {
   min-width: 0;
 }
 
+/* The component's derived dependencies below Folder: the hint, the read-only Depends on list, and its quiet notes, one under another. */
+.component-editor-dependencies {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--prism-space-3);
+  min-width: 0;
+}
+
+.component-editor-hint,
+.component-editor-note {
+  min-width: 0;
+  margin: 0;
+  color: var(--prism-color-ink-muted);
+  font-size: var(--prism-font-size-sm);
+  line-height: var(--prism-line-height);
+  overflow-wrap: anywhere;
+}
+
 /* Remove component stands at the footer's start and takes only its own width there, so Cancel and Done stay beside it on a phone. */
 .component-editor .component-editor-start {
   flex: 1 1 auto;

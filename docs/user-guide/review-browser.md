@@ -7,27 +7,25 @@ Agents open it for design and correctness reviews, and you can answer recorded q
 
 Prism opens the browser when a design waits for your approval or a question waits for your answer.
 Repeated viewer requests update that session instead of opening another browser tab.
-Ask the agent to open the viewer at any time during an active session.
-
-Start a review from a Prism checkout when no agent session is active:
-
-```bash
-node dist/server/cli.mjs review
-node dist/server/cli.mjs review docs/requirements/reports.md
-```
+To open it yourself, run Prism's `open` skill in your agent: type `/prism:open` in Claude Code, or `$` and choose `open` from Prism in Codex.
+Any other agent opens it when you ask it to open Prism.
+Name an artifact after the command, such as `/prism:open docs/requirements/reports.md`, to open it as a tab.
 
 The browser opens on Attention, or on the artifact you name, and later visits restore the tabs you left open.
+Without an agent, run `node "<plugin folder>/dist/server/cli.mjs" review` in the project, or `node dist/server/cli.mjs review` from a Prism checkout.
 
 Your [personal setting](workflow.md#personal-settings) `reviewBrowser` chooses the browser, and its default `auto` uses the internal browser in desktop sessions and the system browser in CLI sessions.
 Set it to `internal` or `external` to override this choice.
 The agent opens the internal browser on a review URL that carries no grant, so that tab can only read, as [Which tabs can make changes](#which-tabs-can-make-changes) explains.
-Answer the agent in the conversation instead, or ask it to present the review, which opens the system browser, or run `prism review` in the project.
+Answer in a tab that can make changes instead: run `/prism:open` or ask the agent to present the review, which opens the system browser, on this or any machine that shares the records.
+The agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](workflow.md#answering-in-the-conversation) explains.
 When the selected browser is unavailable, Prism presents the URL and source artifacts.
 
 ### How the page stays current
 
 The review app keeps each page it has built until a file that the page reads changes, so an open tab that nothing changes costs almost nothing.
-It watches the record store, the checkout's `.prism` folder, and the artifact paths in `.prism/workflow.md`, and a change that an agent, a store sync, or an edit by hand makes there shows in an open tab within about a second.
+It watches the record store, the checkout's `.prism` folder, and the artifact paths in `.prism/workflow.md`, and a change that an agent or a store sync makes there, or an edit by hand in the checkout, shows in an open tab within about a second.
+A file that you add, edit, or remove by hand in the record store's own folder is sure to show in every view only after the next store sync that changes that file, or after the review app restarts, because Prism keeps what it read of the store until a Prism write or sync changes it.
 On Windows, where a watched folder could not be deleted or renamed, and on a file system that reports no changes made elsewhere, such as a network drive on macOS or Linux or a Windows folder opened from WSL, the review app compares the folders' times at each read instead, so a file that is added, removed, or replaced shows at once, and an edit made in place shows within 5 seconds.
 Anywhere else it also checks every 30 seconds for a change that a watcher missed.
 The store's details, which the store button in the status bar opens, say under **Outside changes** whether such changes show at once, and list each folder that Prism checks instead of watching, with the reason.
@@ -173,7 +171,7 @@ Claims are read-only in the browser.
 
 A banner appears when the review server stops responding, and it clears when the connection returns.
 When the server stays silent for about 15 seconds, the banner says that the review app stopped and the page is no longer live, and actions that need the server say so instead of failing silently.
-A restarted app uses a new link, so ask the agent to open the review browser to get one, or run `node dist/server/cli.mjs review` from a Prism checkout.
+A restarted app uses a new link, so run `/prism:open` or ask the agent to open Prism to get one.
 Opening an old link after a restart, or the app's port without a link, shows a page that says the link no longer works; it cannot list your projects, because the link is what keeps other users of the computer from reading them.
 The app's own address opens the workspace an agent session used most recently, and a link to a workspace or checkout the app no longer lists opens that workspace too, with a notice to choose another from the workspace switcher; with no workspace yet, it opens the page that offers to add one.
 The page keeps checking and recovers on its own when the same app or its upgraded successor answers.
@@ -187,10 +185,8 @@ A tab in the background checks nothing until you show it again, and then it catc
 
 Attention lists the questions that an agent recorded for you, with the artifacts to inspect, including read-only source files.
 The newest question comes first, and so does the newest answer that still waits for the agent.
-Answer a question on Attention or in the conversation, except the approval of a requirement or ADR and the correctness review that confirms a ship, which count only when you answer them on Attention, or for an approval on the file's own page.
-When a test command's verification asks you to allow it, only an **Allow** that you give on Attention in a review page that Prism serves on this machine runs the command, because the Prism process that serves the page records your answer in Prism's [application folder](shared-records.md) as well, where an agent working in the project cannot write it.
-That record holds the question as the page showed it, and Prism runs the command only when it is the question Prism asked, so a question an agent reworded or relabelled in the project is asked again.
-A sandbox whose writable paths include that application folder lets its agent allow its own test commands, so keep the folder out of the paths your harness lets its agent write.
+Answer a question on Attention, on this or any machine that shares the records.
+The agent records an answer you give in the conversation only where no review app is reachable, as [Answering in the conversation](workflow.md#answering-in-the-conversation) explains, and never for the approval of a requirement or ADR, the correctness review that confirms a ship, or a work item's question, which count only when you answer them on Attention, or for an approval on the file's own page.
 Each decision and action request explains itself so you can answer without having followed the run: below the question it shows what happened, what was tried, and an example, and a decision lists what each option leads to and which option the agent recommends and why.
 Prism refuses to record a decision or action request without that explanation, or a decision without a consequence for each option and a recommendation, so a question always reaches you with them.
 Questions recorded by an earlier Prism version show only their question.
@@ -303,6 +299,15 @@ A teammate's question offers no **Goes to**: your answer is only recorded, the c
 The card of an answered question then says, in place of the latest wake, how the work continued: `Continued <time>: <what continued it> on <computer>`, `<computer> is continuing the work.`, the line it waits on, `Nothing continues the work: <reason>`, or `The work did not continue: <reason>` with the last line Claude Code printed or why the start was refused.
 A question whose work did not continue stays under **Needs you** with **Try again**, and every other answered question moves to **Answered**, also one whose answer waits for another of your computers.
 
+Once a session takes your answer, Prism closes the question and records which session took it: a wait that returns the answer, the session's next message, which carries the answer, or a read of the answer by the session that a continuation woke, resumed, or started.
+A continuation alone takes nothing, so an answer that woke, resumed, or started a session keeps its spinner under **Answered** until that session reads it, and its **Taken by** group then says, for example, `Prism resumed the session that asked, and it read the answer.`
+Its row under **Answered** then reads `<your answer> · taken by <harness> on <computer>` with the time it was taken, and its card adds a **Taken by** group after **Asked by** with that session, when it took the answer, its checkout, and how the answer reached it, such as `Its wait returned the answer.`
+An agent that tries to close such a question again changes nothing, and a session that later waits on it gets your answer at once.
+An answer stays under **Answered** for 7 days.
+An answer older than 7 days that no session is known to have taken moves to **Not taken**, after **Answered**, with a warning on its card, unless its continuation failed, which keeps it in **Needs you**, and you can **Withdraw** a question of an initiative there while no session waits on it and its asking session is not open.
+Withdrawing it closes the question and keeps your answer, starts no session, and a session that later waits on it learns that you withdrew it.
+A taken answer older than 7 days moves to **Earlier questions**.
+
 The computer that an answer's target names continues it the next time its review app looks at the records: each time it lists Attention, and after each sync of the record store.
 When the target's way does not apply there, the continuation fails with why and nothing else starts, whichever computer sent the answer.
 Otherwise it continues the answer with the target's way alone, but only when one of your computers sent it, by its machine id or by the Claude account it is signed in to, and an answer that another account's computer sent there starts nothing.
@@ -314,7 +319,7 @@ An answer recorded without a target, as by an agent or by an earlier release, is
 It is labeled **Try again** after a failure, **Send** while the answer waits for another computer, and **Continue** otherwise.
 The card of an answered question shows it in the same **Deliver** group, with the **Goes to** picker and that button at the group's right end, so the card of an answer that waits for another computer shows that wait, the picker preset to its target, and **Send**.
 A target on this computer continues the work here, after the same claim, and a target on another computer only records the answer for that computer, with this computer as the one that sent it, so you can switch an answer that waits from one computer to another, and only the computer it now names continues it.
-**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, once the work continued, while another computer continues it, and when no target is available, each with why.
+**Continue** is unavailable before an answer, while a session waits on the question or the asking session is open, since that session reads your answer itself, for a session that Prism launched, which resumes from its launched session, with `The person whose session asked continues the work.` for a teammate's question, with `A session already took this answer.` once a session took the answer, once the work continued, while another computer continues it, and when no target is available, each with why.
 
 A teammate's answer starts nothing by itself on any computer.
 When a teammate answers your question, the answer waits under **Needs you** until you continue it with one press of **Continue**; a teammate's answer to a teammate's question lists under **Answered**.
@@ -331,8 +336,13 @@ Format findings are the requirement files, ADRs, glossaries, and feature files t
 The page `attention:formats`, which an agent can also open with `present_review`, shows each kind with its count, its files that keep an earlier Prism format under **Earlier Prism format** apart from the others under **No Prism format**, each file's path and the scope that holds it, and each broken rule with its message and line.
 A file whose format migration failed offers **Run again**, which runs that migration again after you confirm it, and one whose migration asks you offers **Answer**, which opens the file's own page.
 Every file that breaks its format counts, and nothing hides one; a changed file shows its new findings the next time the page loads, and a file that comes to keep its format leaves the count.
-**Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each with its initiative and slice and your answer or the reason the agent closed it.
+**Answered in the last 7 days** lists the questions answered or closed in the last 7 days, newest first, each once with its initiative and slice and your answer, with `Taken by <harness> on <computer>` for an answer a session took, or the reason the agent closed it.
 Under Earlier questions it shows the 20 most recently closed questions with your answer, or with the reason the agent gave when it closed a question you had not answered in the browser.
+The card of an answered or closed question shows, under the answer, **How it ended**: who ended it, on what evidence, and, as a muted note, how far that is proven.
+Who ended it reads `<name> answered in the review app on <machine>.`, `<name> withdrew this question in the review app on <machine> without an answer.`, `An agent on <machine> recorded the person's answer from the conversation.`, `<Value> autonomy settled this without asking.`, or `An agent on <machine> closed this without an answer.`, naming the machine that recorded it, also when that machine is another one that shares the records.
+The evidence is whether the review app's history keeps the answer, the quoted words, as `Quote: “Keep it, the two scripts still need it.”`, who set the autonomy that settled it, or the agent's reason.
+The note reads `Not proven: this rests on the word of the review app on <machine>.` or `Not proven: this rests on the word of the agent on <machine>.`, because Prism has no sign-in yet that proves who answered.
+A question that an agent closed with your answer quoted from the conversation shows the option it recorded, beside the reason.
 Under Recent changes it shows the 20 newest actions applied from the review app, newest first: setting changes and answers of every initiative in the project's records, answers to the approvals of the requirements and ADRs this checkout sees, each with the file and its scope, comments left on the files this checkout sees before notes existed, each with the file, its scope, the line, and the start of the comment, notes written, replied to, edited, addressed, or reopened from the review app on the files this checkout sees, each with the file, its scope, and the start of its text, and index rebuilds of this checkout.
 Each change shows the value before and after it, the author's Git name, or email when no name is set, and the checkout label and host the change came from.
 A change applied in any tab joins the top of the list at once, also a setting change or answer from another checkout whose records live in the same record store, and an approval answered or a note action in another checkout of that store when this checkout sees the file, while another checkout's index rebuild never appears.
@@ -394,7 +404,7 @@ The reason is one of these:
 To get a tab that can make changes, press the banner's button, run `prism review` in the project, or ask the agent to present the review, which opens the system browser, while no tab that can make changes is open.
 Prism opens the browser with `open` on macOS, through the Windows URL handler on Windows, and with `xdg-open` on Linux.
 Under WSL it tries the Windows URL handler first, through the `rundll32.exe` that Windows puts on the WSL path, so the review opens in your Windows browser, and then `wslview` and `xdg-open`.
-When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in the conversation, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
+When no opener takes the address, the agent's result and `prism review` say that Prism could not open a browser and that the URL opens a tab that can only read, so answer gates in a tab that `prism review` opens on this or any machine that shares the records, and the [Prism log](#logs) names each opener that failed with its reason as a `browser_open_failed` warning.
 The review app keeps the write sessions it issued when a newer session replaces it on the same port, and accepts none after it exits and starts again, so after such a restart open the review again the same way.
 Only a tab that can make changes counts as an open review tab, so a read-only tab never stops Prism from opening a tab that can.
 A session of an earlier Prism release that presents through a newer review app opens only tabs that can read, so for that session any open review tab still counts and it opens no further tab.
@@ -427,6 +437,9 @@ A named model that is no model name, such as `Claude Opus 4.1`, is kept as an ea
 A Models change that still holds it is refused with a reason such as `Prism kept the earlier model name Claude Opus 4.1, which Claude Code cannot take as a model.`, and choosing another model, the host's default, or a model name you type replaces it.
 
 Turning autonomy to `full`, commit on, or push on asks you to confirm first, because it lets agents act further without you.
+
+Under **Autonomy**, in the initiative's **Settings** and in the run configuration, a line says who set it and a muted note how far that is proven, such as `Set by an agent on vm; no person's answer stands behind it.` and `Not proven: this rests on the word of the agent on vm.`
+The line reads `Set by <name> in the review app on <machine>.` when a person set it in a review app, `Set by the person's words that an agent on <machine> quoted: “<quote>”` when an agent recorded your words from the conversation, and `Nobody set it; Conservative is the default.` while the initiative keeps the default.
 
 Every setting can change at any time, including after work on the initiative started.
 Once an initiative ships, its state is history, so every action on the initiative, its slices, and its questions shows as unavailable with the reason `The initiative shipped on <date>, so its state is history.`, and Prism refuses one sent anyway and changes nothing.
@@ -490,8 +503,12 @@ Otherwise **Remove** ends the repository's registration at once: the registratio
 A repository's section says that its settings are committed to its default branch, and shows its **Components**, the **Languages** Prism found in its files, and **How to check a change**.
 A repository whose settings use the older Markdown format shows them disabled under **These settings use an older format** with **Update format**, which Save then carries out by committing the converted file.
 
-**Add component** under **Components**, and **Edit** on each component's row, open the small **Edit component** dialog of that repository, with the component's **Name**, its **Folder**, and **Uses**, a list of the components whose code it calls, in this repository or another of the workspace, such as `web/ui`.
-**Done** checks the repository's components with your edit; a value that breaks a rule, such as a folder that overlaps another component's, is marked with the reason beside its field, and Done stays off until the values pass.
+**Add component** under **Components**, and **Edit** on each component's row, open the small **Edit component** dialog of that repository, with the component's **Name** and its **Folder**; the dialog edits no dependencies, since Prism works them out itself, and a component's row shows only its name and folder.
+Below **Folder**, an edited component's dialog shows the dependencies Prism works out for it as a read-only **Depends on** list, read from Prism's clone at the repository's default branch, as [Components](workflow.md#components) describes how Prism derives them.
+Each dependency names the component it depends on, with one line for each place Prism found it: `Manifest: <file> — <name>` for a package manifest, `Code: <file> — <import>` for an import, and `Runtime: <file> — <evidence>` for a recorded runtime call.
+The dialog reads imports only from code indexes of that commit that this computer already has, and never starts one, so it says `Code references not read:` with the reason for a component whose imports it did not read.
+A component without dependencies says **Prism found no dependencies.**, and a component you are adding says **Prism works out its dependencies once it is saved.**
+**Done** checks the repository's components with your edit; a value that breaks a rule, such as a folder that another component already names, is marked with the reason beside its field, and Done stays off until the values pass.
 An edited component's dialog also offers **Remove component**.
 A passing edit, or a removal, closes the dialog, shows in the component rows at once, and counts as one unsaved change of that repository's components, which Save commits with its other settings, while **Cancel** and Escape close the dialog without changing anything.
 
@@ -1095,7 +1112,8 @@ A line above the file's text names the version the page compares it with, the ve
 It says when and by whom that version was decided, such as `Compared with the accepted version · accepted 2 Dec, 22:22 by Ada Reviewer` or `Compared with the version answered at a gate · Changes requested Today 08:40 by Ada Reviewer`, and quotes the note of a request for changes.
 A file with no such version says `No earlier version to compare with` and shows no changes, a file that matches that version says `No changes since` followed by the same words, and a file whose version the record store no longer holds says so and shows no changes.
 Otherwise the line holds one button, **Show changes**, which names how many blocks changed, and **Hide changes** while they show.
-It marks the changes on the rendered text: an added block has a green bar and fill, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
+It marks the changes on the rendered text: an added block has a green bar, a removed block comes back where it stood with a red bar and struck text, and a changed block has an amber bar with the words it gained marked green and the words it lost struck in red.
+A marked block takes no fill of its own beside the notes, so a note's highlight on it shows as it does on any other block.
 An item of a list is a block of its own, so an added or removed bullet is marked inside its list.
 The marks sit on the same document as the notes, so notes stay at their blocks and you can write a note while the changes show, except on a removed block, which takes no note.
 While the changes show, **Source lines** shows the lines that changed instead, with the line numbers of both versions, and **Rendered** goes back to the rendered text.
@@ -1208,6 +1226,15 @@ In the panel you write, reply to, edit, address, and reopen notes, mention work 
 A checkout or code file, a frozen test, or a review finding in the panel takes no notes.
 When the panel and the selected tab show the same document, a note you write, reply to, edit, address, or reopen in one shows in the other at once.
 A note that an agent, another window, or a store sync changes shows in the open panel at the page's next check, and the panel keeps its scroll position, your unsent text, and the notes you expanded.
+
+A requirement, ADR, glossary, or plan file in the side panel also names, at the end of that toolbar, the version its page compares it with, in the page's words, such as `Compared with the accepted version`.
+When and by whom that version was decided, and the note of a request for changes, show as the words' tooltip.
+While the file differs from that version, the toolbar's end also holds the page's button, **Show 3 changes** or **Hide changes**, which marks the changes on the panel's document as the page marks them, with the notes still at their blocks.
+The panel leaves out the page's **Source lines** choice and its color legend, and on a narrow panel the words and the button wrap under the notes' navigator.
+A file that waits for your approval opens in the panel with its changes shown, and any other file with them hidden.
+The panel keeps its own choice for each file while the page stays loaded, when you show other files in the panel and come back, apart from the choice on the file's page.
+While an approval waits on the file, a **Waits for your approval** banner above the document says you answer it on the document's page, and **Open page to answer** opens that page with the approval's answer controls and closes the panel.
+The banner appears and goes away, and the words and button follow, as an approval is asked or answered, without reopening the file, while questions in the panel stay answerable there.
 
 Notes that a record store sync brings from other machines appear the next time the page checks the file, and notes from this machine's tabs appear at once.
 The page checks again when [the records change](#how-the-page-stays-current), and otherwise 5 seconds after its last check ended, never while one still runs.

@@ -200,6 +200,8 @@ const TARGETS_FRESH_MS = 3000;
 const targetReads = new Map<string, TargetsRead>();
 const loadingTargets = new Map<string, Promise<TargetsRead | null>>();
 const targetsKey = (target: string, sessions: string[]) => `${target}|${sessions.join(",")}`;
+// The harness that a targets read last named for each session, kept when a sent reply forgets the reads, so its status line names the harness at once.
+const namedHarnesses = new Map<string, string>();
 // The note.continue action of each pending session delivery, or null, by its target, state, and time, so a redraw draws its status line at once.
 const continueListings = new Map<string, any>();
 
@@ -1144,6 +1146,7 @@ class Controller {
       loading = Promise.resolve(this.options.fetchJson(url)).then((json: any) => {
         const entry = { sessions: Array.isArray(json?.sessions) ? json.sessions : [], at: Date.now() };
         targetReads.set(key, entry);
+        for (const read of entry.sessions) if (typeof read?.session === "string") this.harnessOf(read.session);
         this.renameStatuses();
         return entry;
       }, () => null).finally(() => loadingTargets.delete(key));
@@ -1240,9 +1243,12 @@ class Controller {
       const entry = read.sessions.find((item: any) => item.session === session);
       const option = entry?.options?.find((item: any) => item.group === "asker" || item.group === "author" || item.group === "running");
       const named = option?.kind === "now" ? String(option.label ?? "").replace(/ (waits on a gate|is open)$/, "") : String(option?.display ?? "").split(" · ")[0];
-      if (named) return named;
+      if (named) {
+        namedHarnesses.set(session, named);
+        return named;
+      }
     }
-    return knownSessions.find((listed) => listed.id === session)?.harness ?? "the session";
+    return namedHarnesses.get(session) ?? knownSessions.find((listed) => listed.id === session)?.harness ?? "the session";
   }
 
   // What became of a reply or note sent to a session, as its status line says it: held for an answer, what continued it, who read it, why nothing continued it, or what it waits for.
@@ -1642,16 +1648,24 @@ class Controller {
   }
 
   // The inline reply shows once its note's reply targets are read, so it shows its Goes to line from the start.
+  // A redraw while they are read draws the note anew, so the reply then goes into the note as drawn now, or into the next draw of it.
   async showInlineReply(note: any, element: HTMLElement) {
     const target = this.target(note.id);
     if (this.authorSession(note) && !targetReads.has(targetsKey(target, []))) {
       await Promise.race([this.loadTargets(target, []), new Promise((resolve) => setTimeout(resolve, LISTING_WAIT_MS))]);
-      if (!this.active || !element.isConnected) return;
+      if (!this.active) return;
     }
     this.view.phoneReply = note.id;
-    element.querySelector(":scope > .prism-note-composer")?.replaceChildren();
+    const host = element.isConnected ? element : this.options.root.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`);
+    if (!host) return;
+    const drawn = host.querySelector(`[data-composer="reply:${CSS.escape(note.id)}"]`);
+    if (drawn) {
+      requestAnimationFrame(() => drawn.querySelector("textarea")?.focus());
+      return;
+    }
+    host.querySelector(":scope > .prism-note-composer")?.replaceChildren();
     const composer = this.replyComposer(note, { slot: "composer", inline: true });
-    element.append(composer);
+    host.append(composer);
     requestAnimationFrame(() => composer.querySelector("textarea")?.focus());
   }
 

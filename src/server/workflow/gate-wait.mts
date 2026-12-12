@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { forgetAskedGates } from "./approval-deliveries.mjs";
-import { readCoordinationState } from "./state.mjs";
+import { readCoordinationState, TAKEN_REASON } from "./state.mjs";
 import { endGateWait, gateWaitStep, personChangesText } from "./change-notices.mjs";
 import { holdGates, readGateAsker, type GateTarget } from "./gate-askers.mjs";
+import { resolutionsOf, resolvedByLine, withdrawnInReviewApp } from "./gate-resolutions.mjs";
 import { DELIVERY_HOLD, HOW, holdDeliveries, sessionAskerKey } from "./note-deliveries.mjs";
 
 // Whether a session wrote notes, so Prism keeps a record of it as their asker.
@@ -41,7 +42,7 @@ export function answerText(gate: any) {
   const label = choice === null ? "a free answer" : gate.options?.find((option: any) => option.id === choice)?.label ?? choice;
   const recorded = gate.kind === "approval" ? choice === "approve" ? ` Prism recorded ${gate.status} for ${gate.artifact ?? "the artifact"} and rewrote its status lines in the store.` : ` The recorded status of ${gate.artifact ?? "the artifact"} stays as it was.` : "";
   const notes = Array.isArray(gate.answer.notes) && gate.answer.notes.length ? `\n${answerNotesText(gate.answer.notes)}` : "";
-  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}${notes}`;
+  return `The user answered user gate ${gate.id} in the review browser. Question: ${gate.question} Answer: ${label}.${note ? ` Note: ${note}` : ""}${recorded}${resolvedBy(gate)}${notes}`;
 }
 
 // A person's text is quoted as JSON, so it cannot start a line of its own in the text.
@@ -63,6 +64,9 @@ export function answerNotesText(notes: any[]) {
   const held = notes.filter((item) => item.held), context = notes.filter((item) => !item.held);
   return [...(held.length ? [HELD_NOTES_HEADING, ...held.map(answerNoteLine)] : []), ...(context.length ? [CONTEXT_NOTES_HEADING, ...context.map(answerNoteLine)] : [])].join("\n");
 }
+
+// The line after a gate that names who resolved it and how strongly, when the gate carries its resolution.
+const resolvedBy = (gate: any) => (gate?.resolution?.words ? `\n${resolvedByLine(gate.resolution)}` : "");
 
 /**
  * How a wait reads its gates: an initiative's from its coordination state, or one requirement's or ADR's approval gates from its status record in the store,
@@ -97,7 +101,7 @@ export const WITHDRAWN_REASON = "The person withdrew this question without an an
 
 /** The text of a wait that found gates the person withdrew. */
 export function withdrawnText(value: any) {
-  return value.withdrawn.map((item: any) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.`).join("\n");
+  return value.withdrawn.map((item: any) => `The person withdrew user gate ${item.id} in the review browser without an answer. Do not act on it as answered.${resolvedBy(item)}`).join("\n");
 }
 
 // The waited gates that the person withdrew, as { id, at, by: { name } }: an artifact wait's source lists them as state.withdrawn, and an
@@ -107,8 +111,10 @@ function withdrawnOf(initiative: string, gateIds: string[], state: any, history:
   const closed = Array.isArray(state?.closed) ? state.closed : [];
   const entries = Array.isArray(history) && history.length ? history : Array.isArray(state?.history) ? state.history : [];
   return gateIds.flatMap((id) => {
-    const gate = closed.findLast((item: any) => isRecord(item) && item.id === id && item.reason === WITHDRAWN_REASON && !item.answer);
-    if (!gate) return [];
+    // A withdrawn gate whose answer no session took keeps that answer, and still reads as withdrawn.
+    const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
+    // An agent's resolve can give the withdrawal's reason too, so only a gate the person withdrew in a review app reads as withdrawn.
+    if (!gate || !withdrawnInReviewApp(initiative, gate, entries)) return [];
     const entry = entries.findLast((item: any) => isRecord(item) && item.action === "gate.withdraw" && item.target === `gate:${initiative}/${id}`);
     return [{ id, at: typeof gate.closedAt === "string" ? gate.closedAt : entry?.at ?? null, by: { name: typeof entry?.by?.name === "string" ? entry.by.name : null } }];
   });
@@ -133,7 +139,8 @@ export async function peekWithdrawn({ projectRoot, initiative, artifact, scope, 
     const pending = new Set((state.pending ?? []).filter(isRecord).map((gate: any) => gate.id));
     const answered = (state.pending ?? []).some((gate: any) => isRecord(gate) && ids.includes(gate.id) && gate.answer);
     const withdrawn = answered ? [] : withdrawnOf(initiative, ids.filter((id) => !pending.has(id)), state, []);
-    return withdrawn.length ? { status: "withdrawn", gateIds: ids, withdrawn } : null;
+    // Each withdrawn gate carries its resolution, as a wait that finds it gives it.
+    return withdrawn.length ? withResolutions({ projectRoot, initiative, artifact }, { status: "withdrawn", gateIds: ids, withdrawn }) : null;
   } catch {
     return null;
   }
@@ -149,9 +156,16 @@ export function changedText(value: any) {
   return [personChangesText(value.changes), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n");
 }
 
+// An initiative's gate that Prism closed as a session took its answer, which a wait returns as answered.
+function takenGate(state: any, id: string) {
+  const closed = Array.isArray(state?.closed) ? state.closed : [];
+  const gate = closed.findLast((item: any) => isRecord(item) && item.id === id);
+  return gate?.reason === TAKEN_REASON && isRecord(gate.answer) ? gate : null;
+}
+
 function outcome(initiative: string, gateIds: any, state: any, history: any, shown: any, held: any, known: any, first: any, watchChanges: any) {
   const pending = state?.pending ?? [];
-  const present = gateIds.map((id: string) => pending.find((item: any) => isRecord(item) && item.id === id)).filter(Boolean);
+  const present = gateIds.map((id: string) => pending.find((item: any) => isRecord(item) && item.id === id) ?? takenGate(state, id)).filter(Boolean);
   const answered = present.filter((gate: any) => gate.answer);
   // A gate the person withdrew ends the wait at once, before resolved and unknown_gate, unless another waited gate has an answer to return.
   const withdrawn = answered.length ? [] : withdrawnOf(initiative, gateIds.filter((id: string) => !present.some((gate: any) => gate.id === id)), state, history);
@@ -189,9 +203,49 @@ export async function waitForUserGates(input: any) {
   if (result.status === "answered") {
     const answered = [];
     for (const gate of result.answered) answered.push(await withAnswerNotes(input.projectRoot, gate, input));
-    return { ...result, answered };
+    return withResolutions(input, { ...result, answered });
   }
-  return result;
+  return withResolutions(input, result);
+}
+
+// Each answered or withdrawn gate of an initiative's wait carries its resolution, recorded or derived; a read that fails leaves the result as it was.
+async function withResolutions(input: any, result: any) {
+  if (result.status !== "answered" && result.status !== "withdrawn") return result;
+  if (typeof input.artifact === "string" && input.artifact) return withApprovalResolutions(input, result);
+  try {
+    const read = await readCoordinationState({ projectRoot: input.projectRoot, initiative: input.initiative });
+    const state = read.state ?? {};
+    if (result.status === "answered") {
+      const resolutions = await resolutionsOf(input.projectRoot, input.initiative, result.answered, state);
+      return { ...result, answered: result.answered.map((gate: any) => (resolutions[gate.id] ? { ...gate, resolution: resolutions[gate.id] } : gate)) };
+    }
+    const closed = (Array.isArray(state.closed) ? state.closed : []).filter((gate: any) => isRecord(gate) && result.withdrawn.some((item: any) => item.id === gate.id));
+    const resolutions = await resolutionsOf(input.projectRoot, input.initiative, closed, state);
+    // A gate that an agent closed with the withdrawal's reason is no withdrawal of the person's: it ends the wait as resolved, as any agent closing does.
+    const withdrawn = result.withdrawn
+      .filter((item: any) => !resolutions[item.id] || resolutions[item.id].resolver === "review-app")
+      .map((item: any) => (resolutions[item.id] ? { ...item, resolution: resolutions[item.id] } : item));
+    if (!withdrawn.length) {
+      const { withdrawn: _, ...rest } = result;
+      return { ...rest, status: "resolved" };
+    }
+    return { ...result, withdrawn };
+  } catch {
+    return result;
+  }
+}
+
+// Each answered or withdrawn approval gate of an artifact's wait carries its resolution, recorded or derived; a read that fails leaves the result as it was.
+async function withApprovalResolutions(input: any, result: any) {
+  try {
+    const { artifactApprovalResolutions } = await import("./store-artifacts.mjs");
+    const listed = result.status === "answered" ? result.answered : result.withdrawn;
+    const resolutions = await artifactApprovalResolutions(input.projectRoot, input.artifact, input.scope, listed.map((gate: any) => gate.id));
+    const carried = listed.map((gate: any) => (resolutions[gate.id] ? { ...gate, resolution: resolutions[gate.id] } : gate));
+    return result.status === "answered" ? { ...result, answered: carried } : { ...result, withdrawn: carried };
+  } catch {
+    return result;
+  }
 }
 
 /**

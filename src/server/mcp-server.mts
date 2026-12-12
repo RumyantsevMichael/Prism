@@ -43,6 +43,9 @@ import { createReviewServerPool } from "./review/review-server-pool.mjs";
 import { opensAtStart } from "./review/open-at-start.mjs";
 import { PersonalSettingsError, readPersonalSettings, updatePersonalSettings } from "./workflow/personal-settings.mjs";
 import { ProjectSettingsError, readProjectSettings, updateProjectSettings } from "./workflow/project-settings.mjs";
+import { readComponents } from "./workflow/components.mjs";
+import { dependencyNotice } from "./workflow/dependency-notices.mjs";
+import { readWorkflowConfig } from "./workflow/workflow-config.mjs";
 import { SettingError } from "./workflow/setting-rules.mjs";
 import { ConfigError } from "./workflow/yaml-config.mjs";
 import { reviewAppDirectory, reviewAppDisabled } from "./review/review-app-discovery.mjs";
@@ -70,6 +73,7 @@ import { proposeMigration } from "./workflow/format-migrations.mjs";
 import { failMigrationRun, finishMigrationRun, getMigrationRun, launchRunSession, setRunLauncher } from "./workflow/migration-runs.mjs";
 import { migrationProjectOf, migrationScopeOf, scopedCheckoutArtifact, scopedProjectRoot, scopeRefusal, scopedTools } from "./workflow/migration-scope.mjs";
 import { DEFAULT_WAIT_MINUTES, HOLD_LEASE_MS, HOOK_WAIT_MINUTES, answerText, changedText, notedText, peekWithdrawn, waitForUserGates, withdrawnText } from "./workflow/gate-wait.mjs";
+import { coordinationResolutions } from "./workflow/gate-resolutions.mjs";
 import { claimedItems, deliveredText, DELIVERY_HOLD, HOW, holdDeliveries, withAnswerReader } from "./workflow/note-deliveries.mjs";
 import { endGateWait, keptSettingsText, personChangesText, rememberAskedGates, startGateWait, takePersonChanges } from "./workflow/change-notices.mjs";
 import { callAgent, callAgentRole, currentCallAgent, toolUseRecorded, withCallAgent } from "./workflow/call-agent.mjs";
@@ -80,7 +84,8 @@ import { getSkill, SkillFileError } from "./workflow/skill-files.mjs";
 import { HOSTS } from "./session/launch-hosts.mjs";
 import { environmentSessionLink } from "./session/session-links.mjs";
 import { LAUNCH_ID_PATTERN } from "./session/launch-records.mjs";
-import { withGateAsker } from "./workflow/gate-askers.mjs";
+import { currentGateAsker, withGateAsker } from "./workflow/gate-askers.mjs";
+import { answeredKey, callTaker, TAKEN_NOTE, takeGateAnswers, untakenAnswers } from "./workflow/gate-takes.mjs";
 import { RUN_KINDS } from "./session/run-options.mjs";
 import { startBackgroundPreparation } from "./repository-intelligence/background-preparation.mjs";
 import { NATIVE_INTELLIGENCE_TOOLS, findSameNameUnits, findSharedDependencies, findSharedLiterals, prepareNativeProvider, reportCohesionClusters, reportComplexUnits, reportModuleInterfaces, searchRepositoryConcepts } from "./repository-intelligence/semantic-native-provider.mjs";
@@ -271,7 +276,7 @@ async function callFacts(meta: any) {
 
 // A session that fell back to its own review server tells the agent, so two review pages for one project reach the user as a known cause.
 // A presentation whose browser open failed leaves the person only the URL, and a tab opened from it can only read.
-const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in the conversation.";
+const OPEN_FAILED_TEXT = "Prism could not open the user's browser on this machine, so no review tab that can make changes opened; the Prism log names each opener that failed. Tell the user that this URL opens a tab that can only read, so they answer its gates in a tab that prism review opens on this or any machine that shares the records, and in the conversation only where Prism reads the review app as unreachable.";
 
 function reviewContent(url: string, review: any) {
   const fallback = review.privateServer?.();
@@ -477,7 +482,7 @@ function stateErrorData(error: any) {
     return undefined;
   }
   const data: Record<string, any> = { code: error.code };
-  for (const key of ["errors", "warnings", "current", "validation"]) {
+  for (const key of ["errors", "warnings", "current", "validation", "field", "gate", "kind", "resolver", "accepts", "reviewApp"]) {
     if (error[key] !== undefined) {
       data[key] = error[key];
     }
@@ -614,7 +619,10 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
     value = await waitForUserGates({ projectRoot, ...source, gateIds, maxWaitMinutes: 0.0001, settleMs: 0, knownEntries, notices: held, watchChanges: coordinates, holdAskers: false });
     if (value.status === "timeout") {
       const maxWaitMinutes = Math.min(argumentsValue.maxWaitMinutes ?? DEFAULT_WAIT_MINUTES, HOOK_WAIT_MINUTES);
-      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...(held ? { waitId } : {}) });
+      // The hook takes the answers it returns for the session that asked for the wait, so the request keeps how that session is named.
+      const asker = currentGateAsker();
+      const taker = asker ? { harness: asker.harness, cloud: asker.cloud, launched: asker.launch !== null, launch: asker.launch ?? namedLaunch() } : null;
+      const { replaced } = await recordWaitRequest({ sessionId: hookSession, agent: currentCallAgent(), projectRoot, ...source, gateIds: value.gateIds, maxWaitMinutes, knownEntries, coordinates, ...(held ? { waitId } : {}), taker });
       // The request this one replaced never reaches the hook, so its wait lets go of its gates.
       if (replaced) await endGateWait({ ...replaced, cancelled: true }).catch(() => {});
       if (held) keepDeferredHold({ projectRoot, initiative, session, waitId, sessionId: hookSession, agent: currentCallAgent() });
@@ -653,12 +661,16 @@ async function callGateWait(argumentsValue: any, metadata: any, requestId: any) 
       pendingWaits.delete(requestId);
     }
   }
+  // The answers a wait returns reach the calling session here, so it takes them, which closes an initiative's gates.
+  if (value.status === "answered" && Array.isArray(value.answered) && value.answered.length) {
+    await takeGateAnswers(projectRoot, untakenAnswers(value.answered).map((gate: any) => answeredKey(gate, source.initiative)), await callTaker(projectRoot).catch(() => null), { via: "wait" }).catch(() => {});
+  }
   const list = value.gateIds.join(", ");
   const text = ({
     changed: () => changedText(value),
     noted: () => notedText(value, deliveredText),
-    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : ""].filter(Boolean).join("\n"),
-    resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; they were answered in the conversation or withdrawn.`,
+    answered: () => [...value.answered.map(answerText), value.waiting.length ? `Still waiting on: ${value.waiting.join(", ")}.` : "", source.initiative ? TAKEN_NOTE : ""].filter(Boolean).join("\n"),
+    resolved: () => source.artifact ? `Approval gates ${list} of ${source.artifact} closed without an answer: a later ask_approval replaced them, or the artifact was removed or left the scopes this checkout sees.` : `User gates ${list} were resolved without a browser answer; an agent recorded their answer from the conversation or closed them without an answer.`,
     withdrawn: () => withdrawnText(value),
     timeout: () => `No answer arrived for user gates ${list} before the wait ended.`,
     unknown_gate: () => `No pending user gate has any of the ids ${list}.`,
@@ -715,13 +727,28 @@ function childAgents(read: any) {
   return { host, kinds };
 }
 
+// The launch that PRISM_LAUNCH names for this server, or null.
+const namedLaunch = () => typeof process.env.PRISM_LAUNCH === "string" && LAUNCH_ID_PATTERN.test(process.env.PRISM_LAUNCH) ? process.env.PRISM_LAUNCH : null;
+
+// A read of answered gates takes each one whose continuation session the calling session is: the launch that a new session or a resume
+// started for it, or the woken cloud session that asked it. Any other session's read takes nothing, and a failure never fails the read.
+async function takeReadAnswers(projectRoot: string, keys: { initiative?: string; gate: string }[]) {
+  const asker = currentGateAsker();
+  if (!keys.length || !asker || (asker.launch === null && namedLaunch() === null && asker.cloud === null)) return;
+  const taker = await callTaker(projectRoot).catch(() => null);
+  await takeGateAnswers(projectRoot, keys, taker, { via: "read" }).catch(() => {});
+}
+
 async function callStateTool(name: string, argumentsValue: any) {
   const projectRoot = await requestedProjectRoot(argumentsValue);
   const input = { ...argumentsValue, projectRoot };
   let resultValue;
   if (name === "get_coordination_state") {
     resultValue = await withAnswerNotes(projectRoot, argumentsValue.initiative, await readCoordinationState(input));
-    resultValue = { ...resultValue, childAgents: childAgents(resultValue) };
+    // How each gate ended, what each open gate accepts, and who set autonomy, read beside the state and never written by the read;
+    // a state that an earlier release left with a field this one refuses still reads its gates.
+    const ended = resultValue.state ? await coordinationResolutions(projectRoot, argumentsValue.initiative, resultValue.state) : { resolutions: {}, gateKinds: {}, settingResolutions: { autonomy: null } };
+    resultValue = { ...resultValue, ...ended, childAgents: childAgents(resultValue) };
     const history = await shippedHistory(projectRoot, argumentsValue.initiative);
     if (history) resultValue = { ...resultValue, shippedHistory: history };
   } else if (name === "validate_coordination_state") {
@@ -730,7 +757,7 @@ async function callStateTool(name: string, argumentsValue: any) {
     // An agent's change never counts as Prism's own, whatever its arguments hold.
     resultValue = await updateCoordinationState({ ...input, prism: false });
     // The prompt hooks deliver a gate's answer only to the session that asked it; a gate the session cannot remember is still answered through its wait or a read of the state.
-    const opened = (resultValue?.openedGates ?? []).map((gate) => gate?.id).filter((id) => typeof id === "string");
+    const opened = (resultValue?.openedGates ?? []).map((gate: any) => gate?.id).filter((id: any) => typeof id === "string");
     await rememberAskedGates({ projectRoot, initiative: argumentsValue.initiative, gateIds: opened }).catch((error) => log.warn("asked_gates_unrecorded", errorFields(error)));
   } else if (name === "checkpoint_pause") {
     resultValue = await checkpointPause(input);
@@ -745,6 +772,10 @@ async function callStateTool(name: string, argumentsValue: any) {
     throw new Error(`Unknown state tool: ${name}`);
   }
   if (name === "get_coordination_state" || name === "update_coordination_state") resultValue = await withRecordStore(projectRoot, resultValue);
+  // A continuation session that reads its own answered gate takes the answer, after the result is made, so the result shows the gate as it was read.
+  if (name === "get_coordination_state" && typeof argumentsValue.initiative === "string" && Array.isArray(resultValue?.state?.pending)) {
+    await takeReadAnswers(projectRoot, resultValue.state.pending.filter((gate: any) => gate && typeof gate.id === "string" && gate.answer).map((gate: any) => ({ initiative: argumentsValue.initiative, gate: gate.id })));
+  }
   // Closed gates are history for the review browser, which a read keeps so an agent can tell a question the person withdrew; an update leaves them out.
   if (name !== "get_coordination_state" && resultValue?.state?.closed) {
     const { closed, ...state } = resultValue.state;
@@ -1274,6 +1305,14 @@ async function withDeliveredNotes(argumentsValue: any, value: any) {
 
 // The tools that work on one slice: each needs its caller's live claim on the slice or an ancestor.
 // A dependents' run checks a finished scope whose leaves are all done, so it works on no slice in progress and needs no claim.
+// A settings answer with the notice of the hand-written component dependencies that its configuration lists and Prism ignores, once per tool and server.
+async function withDependencyNotice(tool: string, projectRoot: string, value: any) {
+  let declaration = null;
+  try { declaration = readComponents(await readWorkflowConfig(projectRoot)); } catch { declaration = null; }
+  const notices = dependencyNotice(tool, projectRoot, declaration);
+  return notices.length ? { ...value, notices } : value;
+}
+
 const SLICE_WORK_TOOLS = new Set(["verify_slice", "update_review", "update_design_view"]);
 
 // An agent's tool call that works on slices is refused before it changes anything unless the caller holds the claim; the person's actions in the review app never come through here.
@@ -1498,6 +1537,7 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
     const input = { ...argumentsValue, projectRoot: await requestedProjectRoot(argumentsValue) };
     const value = name === "get_artifact" ? await getArtifact(input) : await updateArtifact(input);
     await noteApprovalDelivery(name, input.projectRoot, value);
+    if (name === "get_artifact" && typeof value?.latestAnswer?.gate === "string") await takeReadAnswers(input.projectRoot, [{ gate: value.latestAnswer.gate }]);
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_notes") {
@@ -1520,13 +1560,15 @@ async function callTool(name: string, argumentsValue: any = {}, metadata: any, r
   if (name === "get_project_settings") {
     try { assertExactToolArguments(argumentsValue, ["projectRoot"], [], `${name} arguments`); }
     catch (error) { error.code = "validation_failed"; throw error; }
-    const value = await readProjectSettings(await requestedProjectRoot(argumentsValue));
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const value = await withDependencyNotice(name, projectRoot, await readProjectSettings(projectRoot));
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "update_project_settings") {
     try { assertExactToolArguments(argumentsValue, ["projectRoot", "expectedRevision", "operations"], ["expectedRevision", "operations"], `${name} arguments`); }
     catch (error) { error.code = "validation_failed"; throw error; }
-    const value = await updateProjectSettings(await requestedProjectRoot(argumentsValue), argumentsValue, { via: "agent" });
+    const projectRoot = await requestedProjectRoot(argumentsValue);
+    const value = await withDependencyNotice(name, projectRoot, await updateProjectSettings(projectRoot, argumentsValue, { via: "agent" }));
     return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
   }
   if (name === "get_personal_settings" || name === "update_personal_settings") {

@@ -9,6 +9,7 @@ import { readWorkflowConfig } from "../server/workflow/workflow-config.mjs";
 import { configureRecordSync } from "../server/workflow/record-store-sync.mjs";
 import { askedGates as sessionAskedGates, noticeDirectory } from "../server/workflow/change-notices.mjs";
 import { sessionHolder } from "../server/workflow/slice-claims.mjs";
+import { resolutionsOf, resolvedByLine } from "../server/workflow/gate-resolutions.mjs";
 import { deliveredText, deliveryDirectory, HOW, takeDeliveries, withAnswerReader } from "../server/workflow/note-deliveries.mjs";
 import { runHookCommand } from "../server/hook-relay.mjs";
 import { answerNoteLine, CONTEXT_NOTES_HEADING, HELD_NOTES_HEADING } from "../server/workflow/gate-wait.mjs";
@@ -67,7 +68,7 @@ export async function openGates(projectRoot: string) {
       continue;
     }
     for (const gate of state.state?.pending ?? []) {
-      if (gate && typeof gate === "object" && typeof gate.id === "string") gates.push({ initiative, gate });
+      if (gate && typeof gate === "object" && typeof gate.id === "string") gates.push({ initiative, gate, state: state.state });
     }
   }
   return gates;
@@ -107,7 +108,17 @@ const approvalAnswer = (item: any, question: any) => `${approvalLine(item, quest
 const APPROVAL_ACT = "Act on each approval answer; an approval gate needs no resolve, since Prism recorded the answer in the artifact's status record, and get_artifact returns it as latestAnswer.";
 
 const gateLine = ({ initiative, gate }: { initiative: string; gate: any }, question = `"${gate.question}"`) => `- Gate ${gate.id} (${gate.kind}, initiative ${initiative}${gate.slice ? `, slice ${gate.slice}` : ""}): ${question}`;
-const gateAnswer = (item: any, question: any) => `${gateLine(item, question)} Answer: ${choiceText(item.gate)}.${noteText(item.gate.answer.note)}`;
+const gateAnswer = (item: any, question: any) => `${gateLine(item, question)} Answer: ${choiceText(item.gate)}.${noteText(item.gate.answer.note)}${item.resolution ? `\n  ${resolvedByLine(item.resolution)}` : ""}`;
+
+// Each answered gate carries its resolution, so the agent reads who resolved it and how strongly; a gate whose resolution cannot be read is delivered without it.
+async function withResolutions(projectRoot: string, items: any[]) {
+  const resolved = [];
+  for (const item of items) {
+    const resolutions = await resolutionsOf(projectRoot, item.initiative, [item.gate], item.state).catch(() => ({} as Record<string, any>));
+    resolved.push(resolutions[item.gate.id] ? { ...item, resolution: resolutions[item.gate.id] } : item);
+  }
+  return resolved;
+}
 
 // The context is a heading and sections, each an instruction, its gates, and an optional closing line.
 // A gate entry renders its line with the question text that the bound allows.
@@ -160,27 +171,29 @@ function bounded(heading: string, sections: any, max = MAX_CONTEXT_CHARACTERS) {
 
 // A resumed session no longer waits on the gates it asked before, so it learns which of them are open and waits on them again.
 // A session that starts or resumes in a checkout also learns the approval gates that checkout asked: the unanswered ones to wait on, and the answers it has not received.
-async function startedGates(projectRoot: string, environment: NodeJS.ProcessEnv, own: any, resumed: any) {
+async function startedGates(projectRoot: string, environment: NodeJS.ProcessEnv, own: any, resumed: any, hookInput: any = {}) {
   const gates = resumed ? own : [];
   const approvals = await approvalGates(projectRoot, environment);
   if (!gates.length && !approvals.items.length) {
     await approvals.receive([]);
     return null;
   }
-  const waiting = gates.filter(({ gate }: { gate: any }) => !gate.answer), answered = gates.filter(({ gate }: { gate: any }) => gate.answer);
+  const waiting = gates.filter(({ gate }: { gate: any }) => !gate.answer), answered = await withResolutions(projectRoot, gates.filter(({ gate }: { gate: any }) => gate.answer));
   const asked = approvals.items.filter(({ gate }: { gate: any }) => !gate.answer), approved = approvals.items.filter(({ gate }: { gate: any }) => gate.answer);
   const heading = gates.length ? "This session resumed while Prism user gates that it asked are open, and nothing waits on them now." : "This session started while Prism approval gates that this checkout asked are open, and nothing waits on them now.";
   const { text, shown } = bounded(heading, [
     userSection("For these unanswered gates, call wait_for_user_gate with their ids once you have handled the user's message, so a browser answer reaches you without another message.", waiting, (gateLine as any)),
     approvalSection("This checkout asked these approval gates, which the user has not answered; call wait_for_user_gate with each id and the artifact's path as artifact once you have handled the user's message.", asked, approvalLine),
-    userSection("The user already answered these gates in the review browser; act on each answer, then remove the gate with an update_coordination_state resolve operation for its id.", answered, (gateAnswer as any)),
+    userSection(`The user already answered these gates in the review browser; act on each answer. ${TAKEN_HOOK_NOTE}`, answered, (gateAnswer as any)),
     approvalSection("The user already answered these approval gates that this checkout asked, in the review browser.", approved, approvalAnswer, APPROVAL_ACT)
   ]);
+  // Every start takes each answer its context lists, a new session's approval answers included, and only the gates the context's bound kept.
+  await takeListed(projectRoot, environment, hookInput, answered.filter((item: any) => shown.includes(item)), approved.filter((item: any) => shown.includes(item)));
   await approvals.receive(approved.filter((item: any) => shown.includes(item)));
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } };
 }
 
-// Answers recorded in the review browser reach the session that asked each gate with its next prompt, until the agent resolves the gate,
+// Answers recorded in the review browser reach the session that asked each gate with its next prompt, once, since the hook takes each answer it lists and so closes its gate,
 // and an approval answer reaches the checkout that asked its gate with the next prompt of any session there, once.
 export async function deliverGateAnswers({ input = process.stdin, environment = process.env, directory }: any = {}) {
   const hookInput = JSON.parse(await readHookInput(input));
@@ -196,15 +209,15 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
   const resumed = start && hookInput.source === "resume";
   const session = sessionHolder({ CLAUDE_CODE_SESSION_ID: hookInput.session_id });
   const own = !start || resumed ? await sessionGates(projectRoot, session, directory ?? noticeDirectory(environment)) : [];
-  if (start) return startedGates(projectRoot, environment, own, resumed);
-  const gates = own.filter(({ gate }) => gate.answer);
+  if (start) return startedGates(projectRoot, environment, own, resumed, hookInput);
+  const gates = await withResolutions(projectRoot, own.filter(({ gate }) => gate.answer));
   const approvals = await approvalGates(projectRoot, environment);
   const approved = approvals.items.filter(({ gate }: { gate: any }) => gate.answer);
   let text = "";
   if (gates.length || approved.length) {
     const heading = "The user answered these Prism user gates in the review browser.";
     const sections = [
-      userSection("Treat each answer as the user's reply to that question, act on it, then remove the gate with an update_coordination_state resolve operation for its id.", gates, (gateAnswer as any)),
+      userSection(`Treat each answer as the user's reply to that question and act on it. ${TAKEN_HOOK_NOTE}`, gates, (gateAnswer as any)),
       approvalSection("This checkout asked these approval gates.", approved, approvalAnswer, APPROVAL_ACT)
     ];
     // What people wrote on each answered gate's documents while it waited goes with its answer, read as this session, as many notes as the bound leaves room for.
@@ -216,6 +229,8 @@ export async function deliverGateAnswers({ input = process.stdin, environment = 
       const kept = new Set(answers.shown.map((item: any) => item.gate.id));
       lines = lines.filter((line) => kept.has(line.gate));
     }
+    // Each answer the context lists reaches the session here, so the hook takes it; one the bound left out waits for a later prompt.
+    await takeListed(projectRoot, environment, hookInput, gates.filter((item: any) => shown(answers, item)), approved.filter((item: any) => shown(answers, item)));
     await approvals.receive(approved.filter((item: any) => shown(answers, item)));
     text = answers.text;
     const room = MAX_CONTEXT_CHARACTERS - text.length - 1;
@@ -281,6 +296,23 @@ function renderNoteLines(list: NoteLine[], left: number) {
     ...(context.length ? [CONTEXT_NOTES_HEADING, ...context.map((line) => line.line)] : []),
     ...(left ? [notesLeftOut(left)] : [])
   ].join("\n");
+}
+
+// What the context says of an initiative's answered gates that the hook takes.
+const TAKEN_HOOK_NOTE = "Prism closed each of these gates as it gave you the answer, so none needs a resolve operation.";
+
+// Takes the answers that the context lists for the hook's session: each initiative's gate, which then closes, and each approval gate.
+async function takeListed(projectRoot: string, environment: NodeJS.ProcessEnv, hookInput: any, gates: any[], approvals: any[]) {
+  if (!gates.length && !approvals.length) return;
+  try {
+    const { hookTaker, takeGateAnswers } = await import("../server/workflow/gate-takes.mjs");
+    // The environment given names this hook's review app folder over the process's own.
+    const machineEnv = environment === process.env ? environment : { ...process.env, ...environment };
+    const taker = await hookTaker(projectRoot, hookInput, environment, machineEnv);
+    await takeGateAnswers(projectRoot, [...gates.map(({ initiative, gate }: any) => ({ initiative, gate: gate.id })), ...approvals.map(({ gate }: any) => ({ gate: gate.id }))], taker, { via: "hook", env: machineEnv });
+  } catch {
+    // The answers still reached the session; their gates stay as they were.
+  }
 }
 
 // The delivered notes whose text, as deliveredText renders it, fits the room left; a note that does not fit is not taken, so it waits for the session's next Prism result or wait.

@@ -224,6 +224,17 @@ export const partyIsHere = (party: ContinuationParty, here: { machineId: string 
  * A record as Attention's card reads it: { kind, state, reason, at, machine, thisMachine, target, teammate }, or null without one, where
  * target is { kind, machine, thisMachine } with the target's host, or null, and teammate whether the answer is not this computer's.
  */
+/**
+ * Whether an answered gate waits on the person, as Attention lists it in Needs you: its continuation, as continuationView gives it, failed,
+ * or a teammate answered the person's own gate and the answer waits with no target. own is false for a teammate's gate whose answer is only recorded.
+ */
+export function waitsOnPerson(continuation: ReturnType<typeof continuationView> | null, own: boolean) {
+  if (!continuation) return false;
+  if (continuation.teammate && !own) return false;
+  if (continuation.state === "failed") return true;
+  return Boolean(continuation.teammate) && continuation.state === "pending" && continuation.target === null;
+}
+
 export function continuationView(record: ContinuationRecord | null, here: { machineId: string | null; account: string | null }, now = Date.now()) {
   if (!record) return null;
   const { machineId } = here;

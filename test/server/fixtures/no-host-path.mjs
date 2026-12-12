@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 // No test may start a real Claude Code, Codex, or coding agent, or show a real native dialog: a launch, a resume, or a read of a host's
 // run options resolves its host on PATH, and a confirmation its dialog program, and on a developer's machine or in a cloud container
@@ -43,6 +44,12 @@ function withoutHidden(folder) {
   const kept = mkdtempSync(path.join(os.tmpdir(), "prism-test-path-"));
   for (const name of names) if (!hiddenProgram(name)) symlinkSync(path.join(folder, name), path.join(kept, name));
   return kept;
+}
+
+// No test downloads or installs native assets: a test run that names no asset manifest reads one whose assets are unavailable, so the
+// shared native runtime fails each build at once, and a test that needs a working runtime names its own manifest or runtime.
+if (!process.env.PRISM_NATIVE_ASSET_MANIFEST) {
+  process.env.PRISM_NATIVE_ASSET_MANIFEST = path.join(path.dirname(fileURLToPath(import.meta.url)), "native-manifest-unavailable.json");
 }
 
 // Nor does a test process or a server it starts take the host's harness sandbox for its own, so verification reads an unknown

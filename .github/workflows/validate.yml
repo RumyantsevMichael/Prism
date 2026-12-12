@@ -143,6 +143,21 @@ jobs:
           name: shard-durations
           path: shard-durations
 
+      # Windows creates processes and small files much more slowly than Linux, and the tests create many of both in the temporary folder, mostly Git stores.
+      # A Dev Drive (ReFS, which Defender scans asynchronously) for the temporary folder makes that cheaper.
+      - name: Put the temporary folder on a Dev Drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List
+          $vhd = "C:\dev-drive.vhdx"
+          $volume = New-VHD -Path $vhd -SizeBytes 20GB -Dynamic | Mount-VHD -Passthru | Initialize-Disk -PartitionStyle GPT -Passthru | New-Partition -AssignDriveLetter -UseMaximumSize | Format-Volume -DevDrive -Confirm:$false -Force
+          $drive = "$($volume.DriveLetter):"
+          fsutil devdrv query $drive
+          New-Item -ItemType Directory -Path "$drive\tmp" | Out-Null
+          "TEMP=$drive\tmp" >> $env:GITHUB_ENV
+          "TMP=$drive\tmp" >> $env:GITHUB_ENV
+
       # The review app's browser tests run in Chromium through a global Playwright, which is not a repository dependency.
       - name: Install Playwright for the browser tests
         run: npm install -g playwright@1.63.0
@@ -260,6 +275,9 @@ jobs:
       - name: Check that no test sleeps a fixed time before a check
         run: npm run check:test-waits
 
+      - name: Check that store files are read through the store read layer
+        run: npm run check:store-access
+
       - name: Test the native build and release automation
         run: |
           node --test scripts/native-build/*.test.mjs scripts/*.test.mjs
@@ -341,7 +359,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -366,11 +384,18 @@ jobs:
         run: npm install -g @openai/codex@0.147.0
 
       # npm starts Codex through a .cmd shim on Windows, which Node cannot spawn without a shell, so the test runs its real entry point there.
+      # A Codex release publishes its main package minutes before its per-platform packages, and npm then installs it without the platform
+      # binary, so an install that cannot start Codex is repeated for up to 15 minutes before the job fails.
       - name: Smoke-test a Codex model turn with Prism hooks on the latest Codex
         run: |
-          npm install --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest
           export CODEX_BIN="$RUNNER_TEMP/codex-current/node_modules/@openai/codex/bin/codex.js"
-          node "$CODEX_BIN" --version
+          for attempt in $(seq 1 16); do
+            rm -rf "$RUNNER_TEMP/codex-current"
+            if npm install --prefer-online --prefix "$RUNNER_TEMP/codex-current" @openai/codex@latest && node "$CODEX_BIN" --version; then break; fi
+            if [ "$attempt" -eq 16 ]; then echo "::error::The latest Codex could not start after 16 installs; its platform package may be missing."; exit 1; fi
+            echo "The latest Codex could not start, perhaps because its platform package is not published yet; installing again in 60 seconds."
+            sleep 60
+          done
           node scripts/host-smoke.mjs codex-turn
 
   # validate and windows are the checks a pull request waits for; each passes only when every job it names passed.
