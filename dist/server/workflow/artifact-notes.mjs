@@ -664,22 +664,32 @@ async function answerNotesRead(seen, location, written, settle = true) {
     return written.notes;
   }
   const { deliverWithAnswer } = await import("./note-deliveries.mjs");
-  await deliverWithAnswer(seen.root, location, written.settle.map(({ item: _item, ...delivery }) => delivery)).catch(() => {
+  const deliveries = written.settle.map(({ item: _item, ...delivery }) => delivery);
+  const given = await deliverWithAnswer(seen.root, location, deliveries).catch(() => deliveries);
+  written.settle.forEach(({ item }, index) => {
+    if (!given.includes(deliveries[index])) item.given = true;
   });
   return written.notes;
 }
-async function settleHeldNotes(notes) {
+async function settleHeldNotes(notes, options = {}) {
   const { deliverWithAnswer } = await import("./note-deliveries.mjs");
   const byPlace = /* @__PURE__ */ new Map();
   for (const note of notes) {
     const named = note?.[HELD_SETTLE];
     if (!named) continue;
     const key = `${named.root}\0${named.location}`;
-    if (!byPlace.has(key)) byPlace.set(key, { root: named.root, location: named.location, deliveries: [] });
+    if (!byPlace.has(key)) byPlace.set(key, { root: named.root, location: named.location, deliveries: [], notes: [] });
     byPlace.get(key).deliveries.push(named.delivery);
+    byPlace.get(key).notes.push(note);
   }
-  for (const { root, location, deliveries } of byPlace.values()) await deliverWithAnswer(root, location, deliveries).catch(() => {
-  });
+  const taken = /* @__PURE__ */ new Set();
+  for (const { root, location, deliveries, notes: own } of byPlace.values()) {
+    const given = await deliverWithAnswer(root, location, deliveries, options).catch(() => deliveries);
+    deliveries.forEach((delivery, index) => {
+      if (!given.includes(delivery)) taken.add(own[index]);
+    });
+  }
+  return taken;
 }
 const currentAnswerReader = async () => (await import("./note-deliveries.mjs")).answerReader();
 async function answerNotesOn(seen, scope, address, artifact, window, { settle = true } = {}) {

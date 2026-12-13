@@ -74,8 +74,9 @@ async function noteFolders(base) {
   await walk(root, []);
   return found;
 }
-async function threadOf(folder) {
-  const changes = (await cachedFolder(folder, () => noteFolderChanges(folder)))?.map((file) => file.change) ?? [];
+async function threadOf(folder, fresh = false) {
+  const files = fresh ? await noteFolderChanges(folder).catch(() => null) : await cachedFolder(folder, () => noteFolderChanges(folder));
+  const changes = files?.map((file) => file.change) ?? [];
   const first = changes.find((change) => change?.kind === "note");
   if (!first) return null;
   let text = first.text, mentions = first.mentions, state = "open";
@@ -436,16 +437,32 @@ async function heldDeliveries(projectRoot, location, note = null) {
   }
   return found;
 }
-async function deliverWithAnswer(projectRoot, location, items) {
-  if (!items.length) return;
+async function deliverWithAnswer(projectRoot, location, items, { directory = deliveryDirectory() } = {}) {
+  if (!items.length) return [];
   const store = await recordStoreOf(projectRoot);
-  await withArtifactStoreLock({ store }, async () => {
+  const folderOf = (note) => path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note);
+  const record = () => withArtifactStoreLock({ store }, async () => {
+    const given = [];
     const byNote = /* @__PURE__ */ new Map();
-    for (const item of items) byNote.set(item.note, [...byNote.get(item.note) ?? [], { kind: "delivery", reply: item.reply, to: { kind: "session", id: item.session }, state: "delivered", reason: WITH_ANSWER }]);
-    for (const [note, values] of byNote) await addDeliveryChanges(store, path.join(store.base, ARTIFACT_NOTES, ...location.split("/"), note), values).catch(() => []);
-  }).catch((error) => {
-    if (!(error instanceof StoreFormatError)) throw error;
+    for (const item of items) byNote.set(item.note, [...byNote.get(item.note) ?? [], item]);
+    for (const [note, own] of byNote) {
+      const thread = await threadOf(folderOf(note), true);
+      const pending = own.filter((item) => thread?.deliveries.get(deliveryKey(item.reply, { kind: "session", id: item.session }))?.state === "pending");
+      const values = pending.map((item) => ({ kind: "delivery", reply: item.reply, to: { kind: "session", id: item.session }, state: "delivered", reason: WITH_ANSWER }));
+      if (values.length) await addDeliveryChanges(store, folderOf(note), values).catch(() => []);
+      given.push(...pending);
+    }
+    return given;
   });
+  await prepareDirectory(directory);
+  const files = [...new Set(items.map((item) => recordFile(directory, item.session, projectRoot)))].sort();
+  const locked = files.reduceRight((inner, file) => () => withArtifactLock(file, () => withFileLock(file, inner)), record);
+  try {
+    return await locked();
+  } catch (error) {
+    if (error instanceof StoreFormatError) return items;
+    throw error;
+  }
 }
 const answerReading = new AsyncLocalStorage();
 function withAnswerReader(reader, action) {

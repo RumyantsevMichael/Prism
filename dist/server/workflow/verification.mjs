@@ -234,6 +234,7 @@ async function askStanding(root, ask) {
     if (!sameShown(stated, ask.asked) || ask.answered && !sameShown(ask.answered.shown, ask.asked)) return mismatched();
   }
   const resolution = await askResolution(root, ask);
+  if (!ask.asked && !(resolution?.resolver === "review-app" && resolution.outcome === "answered" && resolution.choice !== ALLOW)) return closing(EARLIER_ASK_REASON)();
   const own = Boolean(ask.asked);
   if (!resolution) return (await stateGate(root, ask.initiative, ask.gate))?.pending ? { status: "approval_needed" } : null;
   const resolve = () => gateChange(root, ask.initiative, { gateOperations: [{ op: "resolve", id: ask.gate }] }).catch(() => {
@@ -253,6 +254,7 @@ async function askStanding(root, ask) {
 }
 const UNRECORDED_ALLOW_REASON = "No answer in this machine's review app allowed this command, so Prism closed this gate and asks again.";
 const recordsOutsideProject = (root) => recordStoreOf(root).then((store) => Boolean(store?.external), () => false);
+const EARLIER_ASK_REASON = "Prism asked this question before it kept its own copy of the questions it asks, so it cannot check what the review page showed; Prism closed this gate and asks again.";
 const MISMATCHED_ANSWER_REASON = "No answer in a review app allowed this command: the question the review page showed did not match the one Prism asked, so Prism closed this gate and asks again.";
 async function approval({ root, initiative, slice, command, folder, declaredFolder, cwd, approvalGate, chatApproval, dataDirectory, reason, harness, configFile = ".prism/workflow.md" }) {
   const key = approvalKey(cwd, command);

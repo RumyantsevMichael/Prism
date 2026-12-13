@@ -194,19 +194,20 @@ async function deliverGateAnswers({ input = process.stdin, environment = process
     let lines = await withAnswerReader(session, () => answerNoteLines(projectRoot, carriedOf(gates, approved, answers))).catch(() => []);
     if (lines.length && answers.text.length + 1 + notesLeftOut(lines.length).length > MAX_CONTEXT_CHARACTERS) {
       answers = bounded(heading, sections, MAX_CONTEXT_CHARACTERS - notesLeftOut(lines.length).length - 1);
-      const kept = new Set(answers.shown.map((item) => item.gate.id));
-      lines = lines.filter((line) => kept.has(line.gate));
+      const kept2 = new Set(answers.shown.map((item) => item.gate.id));
+      lines = lines.filter((line) => kept2.has(line.gate));
     }
     await takeListed(projectRoot, environment, hookInput, gates.filter((item) => shown(answers, item)), approved.filter((item) => shown(answers, item)));
     await approvals.receive(approved.filter((item) => shown(answers, item)));
     text = answers.text;
     const room = MAX_CONTEXT_CHARACTERS - text.length - 1;
-    const notes2 = answerNotesText(lines, room);
+    const { settleHeldNotes } = await import("../server/workflow/artifact-notes.mjs");
+    const kept = keptNoteLines(lines, room);
+    const taken = await settleHeldNotes(kept.map((line) => line.item), { directory: deliveryDirectory(environment) }).catch(() => /* @__PURE__ */ new Set());
+    const left = lines.filter((line) => !taken.has(line.item)).length, shownLines = kept.filter((line) => !taken.has(line.item));
+    const notes2 = left ? renderNoteLines(shownLines, left - shownLines.length) : "";
     if (notes2) text = `${text}
 ${notes2}`;
-    const { settleHeldNotes } = await import("../server/workflow/artifact-notes.mjs");
-    await settleHeldNotes(keptNoteLines(lines, room).map((line) => line.item)).catch(() => {
-    });
   } else {
     await approvals.receive([]);
   }
