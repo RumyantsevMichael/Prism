@@ -1,7 +1,7 @@
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/c2a4b447-cad9-40cb-8ac5-9b259b048314">
-  <img alt="Prism by unhumankind: the Prism mark beside the name" src="https://github.com/user-attachments/assets/8f0b8afe-a69c-4144-93b9-4b99594b3a3a" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/banner-dark.png">
+  <img alt="Prism by unhumankind: the Prism mark beside the name" src="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/banner-light.png" width="100%">
 </picture>
 </p>
 
@@ -13,8 +13,8 @@ Prism has coding agents build from requirements you approved and decisions you r
 It works with Claude Code, Codex, Antigravity, and agents that speak the Agent Client Protocol (ACP).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/083ca5e4-114f-47bd-82d6-77d78c6ac694">
-  <img alt="A work item in the app: its rationale, the work it needs and unblocks, the requirement sections it implements, and its slices with the agents on them" src="https://github.com/user-attachments/assets/de48d8c0-b8d9-4f08-9452-64791f05fe75" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/work-item-dark.png">
+  <img alt="A work item in the app: its rationale, the work it needs and unblocks, the requirement sections it implements, and its slices with the agents on them" src="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/work-item-light.png" width="100%">
 </picture>
 
 ## Why
@@ -40,13 +40,13 @@ Prism keeps that part.
   Requirements and decisions that cover more than one repository are kept once, and the app shows the work of all of them together.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/6f70dc53-ed84-4af8-9764-798606badcc1">
-  <img alt="Attention: an approval waits on a changed requirement, and the side panel shows the document with its changes since the accepted version and the agent's note on them" src="https://github.com/user-attachments/assets/f54c5324-1c9c-4191-b348-3411ef65943e" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/attention-dark.png">
+  <img alt="Attention: an approval waits on a changed requirement, and the side panel shows the document with its changes since the accepted version and the agent's note on them" src="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/attention-light.png" width="100%">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/2498b310-5301-4ca3-8161-e7ddfbe54bae">
-  <img alt="The Agents page: sessions launched from the app on Claude Code, Codex, and Gemini CLI, and agents started elsewhere on Claude Code, Codex, and OpenCode" src="https://github.com/user-attachments/assets/ac21bf38-04ab-42c8-839f-fe43bbced298" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/agents-dark.png">
+  <img alt="The Agents page: sessions launched from the app on Claude Code, Codex, and Gemini CLI, and agents started elsewhere on Claude Code, Codex, and OpenCode" src="https://raw.githubusercontent.com/unhumankind/Prism/design/logo-lab/readme/agents-light.png" width="100%">
 </picture>
 
 ## How it works
