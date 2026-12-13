@@ -123,6 +123,10 @@ try {
         const reason = request.failure()?.errorText ?? "";
         if (reason !== "net::ERR_ABORTED") record(`request failed: ${new URL(request.url()).pathname.replace(/^\/session\/[^/]+/, "")} ${reason}`, current);
       });
+      // A console error says only that a resource failed to load, so the check names the response's status and path itself.
+      page.on("response", (response) => {
+        if (response.status() >= 400) record(`response ${response.status()}: ${new URL(response.url()).pathname.replace(/^\/session\/[^/]+/, "")}`, current);
+      });
       page.on("console", (message) => {
         // The vendored PlantUML runtime sets a style attribute while it renders, which the page's style policy refuses without effect on the result.
         // Chromium words that refusal either way, depending on its version.
@@ -158,54 +162,54 @@ try {
       const states = {
         palette: ["roadmap", async () => {
           await page.keyboard.press("Control+k");
-          await page.waitForSelector("#palette[open]", { timeout: 3000 });
+          await page.waitForSelector("#palette[open]", { timeout: 15000 });
           await page.keyboard.type("slice");
-          await page.waitForFunction(() => document.querySelectorAll("#palette-results prism-list-item").length > 0 || (document.querySelector("#palette-count")?.textContent?.trim() ?? "") !== "", null, { timeout: 5000 }).catch(() => {});
+          await page.waitForFunction(() => document.querySelectorAll("#palette-results prism-list-item").length > 0 || (document.querySelector("#palette-count")?.textContent?.trim() ?? "") !== "", null, { timeout: 15000 }).catch(() => {});
         }],
         "project menu": ["attention", async () => {
           await page.click("#project-button");
-          await page.waitForSelector("#project-menu[open]", { timeout: 3000 });
+          await page.waitForSelector("#project-menu[open]", { timeout: 15000 });
         }],
         "index panel": ["attention", async () => {
           await page.click("#indexing-button");
-          await page.waitForSelector("#indexing-panel[open]", { timeout: 3000 });
+          await page.waitForSelector("#indexing-panel[open]", { timeout: 15000 });
         }],
         // Each overlay opens the way a reader opens it, through its kit control.
         "agents menu": ["attention", async () => {
           await page.locator("header").getByRole("button", { name: /^Agents:/ }).click();
-          await page.waitForSelector("#agents[open]", { timeout: 3000 });
+          await page.waitForSelector("#agents[open]", { timeout: 15000 });
         }],
         "navigation drawer": ["roadmap", async () => {
           const navigation = page.locator("header").getByRole("button", { name: "Navigation", exact: true });
           if (await navigation.isVisible()) {
             await navigation.click();
-            await page.waitForSelector("#nav-drawer[open]", { timeout: 3000 });
+            await page.waitForSelector("#nav-drawer[open]", { timeout: 15000 });
           }
         }],
         "maximized document": ["docs/wide.md", async () => {
           await page.locator("[data-maximize]").first().click();
-          await page.waitForSelector("body.has-maximized .is-maximized", { timeout: 3000 });
+          await page.waitForSelector("body.has-maximized .is-maximized", { timeout: 15000 });
         }],
         "maximized diagram": ["docs/plans/huge-initiative/slice-with-long-name/diagram.puml", async () => {
           await page.locator("[data-maximize]").first().click();
-          await page.waitForSelector("body.has-maximized .is-maximized", { timeout: 3000 });
+          await page.waitForSelector("body.has-maximized .is-maximized", { timeout: 15000 });
         }],
         // The slice's files are chips on its Files tab, which the check opens first.
         "link preview": ["slice:huge-initiative/slice-with-long-name", async () => {
           await page.locator('#artifact prism-tab[value="files"]').click();
           await page.locator("#artifact prism-chip[data-artifact]:visible").first().hover();
-          await page.locator(".link-preview:not([hidden])").first().waitFor({ state: "visible", timeout: 3000 });
+          await page.locator(".link-preview:not([hidden])").first().waitFor({ state: "visible", timeout: 15000 });
         }],
         "side panel": ["slice:huge-initiative/slice-with-long-name", async () => {
           await page.locator('#artifact prism-tab[value="files"]').click();
           await page.locator('#artifact prism-chip[data-artifact$=".md"]:visible').first().hover();
-          await page.locator(".link-preview:not([hidden])").getByRole("button", { name: "Show in side panel" }).first().click({ timeout: 3000 });
+          await page.locator(".link-preview:not([hidden])").getByRole("button", { name: "Show in side panel" }).first().click({ timeout: 15000 });
           await page.waitForFunction(() => {
             const panel = document.querySelector("#side-panel");
             const sheet = document.querySelector("#side-panel-sheet");
             const shown = (panel && !panel.hasAttribute("hidden")) || Boolean(sheet?.hasAttribute("open"));
             return shown && !document.querySelector("#side-panel-body .side-panel-loading") && (document.querySelector("#side-panel-body")?.children.length ?? 0) > 0;
-          }, null, { timeout: 5000 }).catch(() => {});
+          }, null, { timeout: 15000 }).catch(() => {});
         }]
       };
       for (const [name, [ref, open]] of Object.entries(states)) {

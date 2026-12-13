@@ -1665,7 +1665,13 @@ class Controller {
     const target = this.target(note.id);
     if (this.authorSession(note) && !targetReads.has(targetsKey(target, []))) {
       await Promise.race([this.loadTargets(target, []), new Promise((resolve) => setTimeout(resolve, LISTING_WAIT_MS))]);
-      if (!this.active) return;
+      if (!this.active) {
+        // A refresh during the wait mounted a new view of the same place, so the press opens its composer there rather than being lost.
+        const current = actives.get(this.place);
+        const host = current?.options.path === this.options.path ? current.options.root.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`) : null;
+        if (current && host) await current.showInlineReply(note, host as HTMLElement);
+        return;
+      }
     }
     this.view.phoneReply = note.id;
     const host = element.isConnected ? element : this.options.root.querySelector(`prism-note[data-note="${CSS.escape(note.id)}"]`);
