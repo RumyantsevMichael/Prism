@@ -70,14 +70,14 @@ It runs on macOS and Linux (x64 and arm64) and Windows (x64).
 **Claude Code**
 
 ```text
-/plugin marketplace add RumyantsevMichael/Prism
+/plugin marketplace add unhumankind/Prism
 /plugin install prism@prism
 ```
 
 **Codex** 0.147.0 or later
 
 ```bash
-codex plugin marketplace add RumyantsevMichael/Prism
+codex plugin marketplace add unhumankind/Prism
 codex plugin add prism@prism
 ```
 
@@ -86,7 +86,7 @@ In Codex, trust the Prism hooks through `/hooks`, then start a new task.
 **Antigravity**
 
 ```bash
-git clone --branch package --depth 1 https://github.com/RumyantsevMichael/Prism.git prism
+git clone --branch package --depth 1 https://github.com/unhumankind/Prism.git prism
 agy plugin install ./prism
 ```
 

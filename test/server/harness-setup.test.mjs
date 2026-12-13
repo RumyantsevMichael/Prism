@@ -199,7 +199,7 @@ test("§7 §8 a confirmed change points Claude Code's prism marketplace at Prism
   assert.deepEqual(JSON.parse(await readFile(path.join(catalog, ".claude-plugin", "marketplace.json"), "utf8")), {
     name: "prism",
     owner: { name: "Prism" },
-    plugins: [{ name: "prism", description: `The Prism plugin of release ${RELEASE}, which Prism keeps at its own release.`, source: { source: "github", repo: "RumyantsevMichael/Prism", ref: `prism--v${RELEASE}` } }]
+    plugins: [{ name: "prism", description: `The Prism plugin of release ${RELEASE}, which Prism keeps at its own release.`, source: { source: "github", repo: "unhumankind/Prism", ref: `prism--v${RELEASE}` } }]
   });
   const claude = answer.body.listing.harnesses.find((harness) => harness.id === "claude-code");
   assert.deepEqual([claude.state, claude.plugin, claude.installedByPrism, claude.change], ["aligned", { release: RELEASE, enabled: true }, true, null]);
@@ -221,7 +221,7 @@ test("§7 §8 Codex and a Claude Code without the plugin are installed from Pris
   assert.deepEqual(JSON.parse(await readFile(path.join(catalogOf(folder, "codex"), ".agents", "plugins", "marketplace.json"), "utf8")), {
     name: "prism",
     interface: { displayName: "Prism" },
-    plugins: [{ name: "prism", source: { source: "url", url: "https://github.com/RumyantsevMichael/Prism.git", ref: `prism--v${RELEASE}` }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Engineering" }]
+    plugins: [{ name: "prism", source: { source: "url", url: "https://github.com/unhumankind/Prism.git", ref: `prism--v${RELEASE}` }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Engineering" }]
   });
   // A Codex marketplace that already reads Prism's catalog is not removed again.
   await machine.setState("codex", { marketplace: { source: catalogOf(folder, "codex") }, plugin: { release: OLD, enabled: true } });
@@ -360,7 +360,7 @@ test("Antigravity hybrid staging clones prism--v<release> tag via git.mts when r
   execFileSync("git", ["-C", seedRepo, "push", "origin", "HEAD", "prism--v9.9.9"]);
 
   const gitConfig = path.join(machine.parent, "gitconfig");
-  await writeFile(gitConfig, `[url "file://${remoteRepo}"]\n  insteadOf = https://github.com/RumyantsevMichael/Prism.git\n`);
+  await writeFile(gitConfig, `[url "file://${remoteRepo}"]\n  insteadOf = https://github.com/unhumankind/Prism.git\n`);
   const env = { ...machine.env, GIT_CONFIG_GLOBAL: gitConfig };
 
   const entries = await listHarnesses({ release: "9.9.9", directory, env });

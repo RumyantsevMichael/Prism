@@ -7,14 +7,14 @@ Prism runs on macOS and Linux (x64 and arm64) and Windows (x64).
 **Claude Code**
 
 ```text
-/plugin marketplace add RumyantsevMichael/Prism
+/plugin marketplace add unhumankind/Prism
 /plugin install prism@prism
 ```
 
 **Codex** 0.147.0 or later
 
 ```bash
-codex plugin marketplace add RumyantsevMichael/Prism
+codex plugin marketplace add unhumankind/Prism
 codex plugin add prism@prism
 ```
 
@@ -23,7 +23,7 @@ In Codex, trust the Prism hooks through `/hooks`, then start a new task.
 **Antigravity**
 
 ```bash
-git clone --branch package --depth 1 https://github.com/RumyantsevMichael/Prism.git prism
+git clone --branch package --depth 1 https://github.com/unhumankind/Prism.git prism
 agy plugin install ./prism
 ```
 
@@ -54,15 +54,15 @@ Before 1.0, a minor release can include a breaking migration, and [Upgrading to 
 Each release is also tagged `prism--v<version>`, such as `prism--v0.23.0`, and a marketplace added at that tag installs exactly that release:
 
 ```text
-/plugin marketplace add RumyantsevMichael/Prism@prism--v<version>
+/plugin marketplace add unhumankind/Prism@prism--v<version>
 ```
 
 ```bash
-codex plugin marketplace add RumyantsevMichael/Prism --ref prism--v<version>
+codex plugin marketplace add unhumankind/Prism --ref prism--v<version>
 ```
 
 ```bash
-git clone --branch prism--v<version> --depth 1 https://github.com/RumyantsevMichael/Prism.git prism
+git clone --branch prism--v<version> --depth 1 https://github.com/unhumankind/Prism.git prism
 agy plugin install ./prism
 ```
 
@@ -76,7 +76,7 @@ Commit this to `.claude/settings.json` so Claude Code offers Prism to everyone i
 {
   "extraKnownMarketplaces": {
     "prism": {
-      "source": { "source": "github", "repo": "RumyantsevMichael/Prism" }
+      "source": { "source": "github", "repo": "unhumankind/Prism" }
     }
   },
   "enabledPlugins": { "prism@prism": true }
