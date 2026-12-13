@@ -13,7 +13,7 @@ import { removeLast } from "./teardown.mjs";
 export const POSIX = process.platform !== "win32";
 export const CATALOG_REF = (release) => `prism--v${release}`;
 // The marketplace that the README's install adds, as the hosts record its source.
-export const README_MARKETPLACE = "RumyantsevMichael/Prism";
+export const README_MARKETPLACE = "unhumankind/Prism";
 
 const STUB = `#!${process.execPath}
 const fs = require("node:fs");

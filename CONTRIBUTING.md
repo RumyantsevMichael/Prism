@@ -12,11 +12,11 @@ The rest of this file is the maintainer's manual for working in the repository, 
 
 ### Propose before you build
 
-A feature or a change in behavior starts as a [proposal issue](https://github.com/RumyantsevMichael/Prism/issues/new?template=proposal.yml).
+A feature or a change in behavior starts as a [proposal issue](https://github.com/unhumankind/Prism/issues/new?template=proposal.yml).
 Do not open a pull request for it until the maintainer has accepted the proposal by adding the `accepted` label.
 An accepted proposal is designed through Prism's own workflow, and the pull request then implements that design.
 A feature pull request without an accepted proposal is closed.
-Bug fixes, documentation fixes, and typo fixes can come straight in as pull requests, and a [bug report](https://github.com/RumyantsevMichael/Prism/issues/new?template=bug.yml) first is welcome.
+Bug fixes, documentation fixes, and typo fixes can come straight in as pull requests, and a [bug report](https://github.com/unhumankind/Prism/issues/new?template=bug.yml) first is welcome.
 
 ### Sign off every commit
 
