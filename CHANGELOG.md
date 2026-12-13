@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.47.1](https://github.com/RumyantsevMichael/Prism/compare/v0.47.0...v0.47.1) (2026-12-12)
+
+
+### Fixed
+
+* close an older test approval with a reason that says why ([#719](https://github.com/RumyantsevMichael/Prism/issues/719)) ([7bde549](https://github.com/RumyantsevMichael/Prism/commit/7bde5495ca950846c245ab019eec31d85e978362)), closes [#666](https://github.com/RumyantsevMichael/Prism/issues/666)
+* keep workflow skill under Antigravity 24 KB limit and fix dev marketplace symlinks ([#722](https://github.com/RumyantsevMichael/Prism/issues/722)) ([c355446](https://github.com/RumyantsevMichael/Prism/commit/c35544665dcc1e11aebada4219f9b68440542e10))
+* **notes:** give a held reply only once when two reads race ([#720](https://github.com/RumyantsevMichael/Prism/issues/720)) ([af5c2eb](https://github.com/RumyantsevMichael/Prism/commit/af5c2eb9000e4ea785bbf36cf1c551fddc78d530)), closes [#716](https://github.com/RumyantsevMichael/Prism/issues/716)
+
 ## [0.47.0](https://github.com/RumyantsevMichael/Prism/compare/v0.46.0...v0.47.0) (2026-12-12)
 
 
