@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.47.2](https://github.com/unhumankind/Prism/compare/v0.47.1...v0.47.2) (2026-12-15)
+
+
+### Fixed
+
+* **notes:** open the reply box even when the notes redraw while it waits for the reply's targets ([#725](https://github.com/unhumankind/Prism/issues/725)) ([9e2bb13](https://github.com/unhumankind/Prism/commit/9e2bb133078755f8e24f1f1b3286c633a7d1ca61)), closes [#580](https://github.com/unhumankind/Prism/issues/580)
+* **review:** rotate the Prism mark to match the GitHub banner ([#732](https://github.com/unhumankind/Prism/issues/732)) ([53aaa0e](https://github.com/unhumankind/Prism/commit/53aaa0e6f8bf69130a86797b26039f33969177da))
+
+
+### Documentation
+
+* load the README pictures from the design/logo-lab branch ([#731](https://github.com/unhumankind/Prism/issues/731)) ([d417bc6](https://github.com/unhumankind/Prism/commit/d417bc644a54694438fd9284a844a9d46b21fe4e)), closes [#727](https://github.com/unhumankind/Prism/issues/727)
+
 ## [0.47.1](https://github.com/RumyantsevMichael/Prism/compare/v0.47.0...v0.47.1) (2026-12-12)
 
 
