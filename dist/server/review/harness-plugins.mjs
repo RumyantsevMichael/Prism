@@ -18,7 +18,7 @@ const LIST_MS = 15 * 1e3;
 const STEP_MS = 5 * 60 * 1e3;
 const OUTPUT_MAX = 4 * 1024 * 1024;
 const DETAIL_MAX = 500;
-const REPOSITORY = "RumyantsevMichael/Prism";
+const REPOSITORY = "unhumankind/Prism";
 const PLUGIN_ID = "prism@prism";
 const CATALOG_FOLDER = "harness-catalog";
 const catalogRef = (release) => `prism--v${release}`;
