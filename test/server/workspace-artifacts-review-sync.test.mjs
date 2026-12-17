@@ -132,10 +132,11 @@ test("clause 42: a comment file is read only after its size is checked from the 
 });
 
 test("clause 40: the user guide says where the person reads the number of a line to comment on", async () => {
-  const guide = await readFile(new URL("../../docs/user-guide/review-browser.md", import.meta.url), "utf8");
-  const start = guide.indexOf("### Review a file in the record store");
+  const guide = await readFile(new URL("../../docs/user-guide/review-app/documents-and-notes.md", import.meta.url), "utf8");
+  const start = guide.indexOf("## Review a file in the record store");
   assert.ok(start >= 0, "the user guide has a section on reviewing a file in the record store");
-  const section = guide.slice(start, guide.indexOf("\n## ", start));
+  const end = guide.indexOf("\n## ", start + 3);
+  const section = guide.slice(start, end === -1 ? undefined : end);
   assert.match(section, /Lines of the current version/, "the guide names where every line's number shows");
   assert.doesNotMatch(section, /as the changes show it/, "the guide no longer sends the person to the changes for a number they may not show");
 });

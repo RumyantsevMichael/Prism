@@ -68,7 +68,7 @@ test("clause 39: setup asks no test command, and the terms and the user guide de
   assert.doesNotMatch(term(terms, "Verification run"), /user-approved/);
   assert.match(term(terms, "Approval gate"), /sandbox/i);
   assert.match(term(terms, "Harness sandbox"), /`none`.*`sandboxed`.*`unknown`/);
-  const guide = await read("docs/user-guide/workflow.md");
+  const guide = await read("docs/user-guide/workflow/verification-and-review.md");
   assert.match(guide, /discover/i);
   assert.match(guide, /sandbox/i);
 });

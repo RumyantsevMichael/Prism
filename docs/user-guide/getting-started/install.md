@@ -1,3 +1,8 @@
+---
+title: Install and update Prism
+description: "Install, update, pin, and team-enable the Prism plugin across Claude Code, Codex, and Antigravity."
+---
+
 # Install and update Prism
 
 ## Install
@@ -41,13 +46,13 @@ The first code analysis downloads a pinned runtime and model from Prism's GitHub
 In Codex, run `codex plugin marketplace upgrade prism`, review changed hooks through `/hooks`, and start a new task.
 In Antigravity, clone the `package` branch again and run `agy plugin install ./prism`, or align it from Settings below.
 
-The review app can also do this for you: **Settings**, then **Harnesses**, lists the Prism plugin of Claude Code, Codex, and Antigravity and sets each up at the release of your personal Prism server after you confirm outside the browser, and the Settings button suggests it when a plugin's release differs, as the [review browser guide](review-browser.md#harnesses-in-settings) describes.
+The review app can also do this for you: **Settings**, then **Harnesses**, lists the Prism plugin of Claude Code, Codex, and Antigravity and sets each up at the release of your personal Prism server after you confirm outside the browser, and the Settings button suggests it when a plugin's release differs, as [Harnesses in Settings](../review-app/settings-and-harnesses.md#harnesses-in-settings) describes.
 A harness set up there takes its plugin from a catalog in Prism's own folder, so the commands above then move it only to the release that Prism last set up, and in Codex `codex plugin marketplace upgrade prism` no longer works, so align Codex from Settings instead.
 
 Both commands install the latest release, and an update moves you only when a new release is published.
-Your personal Prism server keeps the release it started with until it restarts, so run `node "<plugin folder>/dist/server/cli.mjs" restart-server` with the updated plugin's folder, such as `~/.claude/plugins/cache/prism/prism/<release>` in Claude Code, to move it at once, as the [review browser guide](review-browser.md) describes.
-Changes are listed in [CHANGELOG.md](../../CHANGELOG.md).
-Before 1.0, a minor release can include a breaking migration, and [Upgrading to managed records](upgrading-to-managed-records.md) covers the one in 0.10.0.
+Your personal Prism server keeps the release it started with until it restarts, so run `node "<plugin folder>/dist/server/cli.mjs" restart-server` with the updated plugin's folder, such as `~/.claude/plugins/cache/prism/prism/<release>` in Claude Code, to move it at once, as [Restart your personal server](../reference/personal-server.md#restart-your-personal-server) describes.
+Changes are listed in [CHANGELOG.md](https://github.com/unhumankind/Prism/blob/main/CHANGELOG.md).
+Before 1.0, a minor release can include a breaking migration, and [Upgrading and migrations](../reference/upgrading.md) covers the one in 0.10.0 and later changes.
 
 ## Pin a version
 
@@ -82,4 +87,3 @@ Commit this to `.claude/settings.json` so Claude Code offers Prism to everyone i
   "enabledPlugins": { "prism@prism": true }
 }
 ```
-
