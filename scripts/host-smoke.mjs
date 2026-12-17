@@ -85,12 +85,15 @@ const readServerDiscovery = (appFolder) => readFile(path.join(appFolder, "review
 
 // Modules the smoke test calls come from the plugin the host installed, which is the package under test, because a release checks a
 // package from a checkout that has no built runtime. Both hosts keep a plugin in <home>/plugins/cache/<marketplace>/<plugin>/<folder>.
-async function installedModule({ pluginHome }, ...relative) {
+async function installedFile({ pluginHome }, ...relative) {
   const cache = path.join(pluginHome, "plugins", "cache", "prism", "prism");
   const folders = await readdir(cache).catch(() => []);
   const files = folders.map((folder) => path.join(cache, folder, ...relative)).filter((file) => existsSync(file));
   if (files.length !== 1) throw new Error(`expected one installed ${relative.join("/")} in ${cache}, found ${files.length ? files.join(", ") : "none"}`);
-  return import(pathToFileURL(files[0]).href);
+  return files[0];
+}
+async function installedModule(host, ...relative) {
+  return import(pathToFileURL(await installedFile(host, ...relative)).href);
 }
 const personalServerControl = async (host) => (await installedModule(host, "dist", "server", "review", "review-app-client.mjs")).controlRequest;
 
@@ -177,7 +180,7 @@ async function runHost(name, command, args, options, appFolder) {
   throw new Error(`${name} ${why}\n--- output\n${output}\n--- processes\n${processes ?? "(not listed)"}\n--- personal server log\n${await serverLog(appFolder)}`);
 }
 
-// Claude Code: install the checkout, then run one print-mode turn against a scripted model that calls the tool once.
+// Claude Code: install the checkout, then run one print-mode turn against a scripted model that invokes prism via Bash.
 async function claude({ project, id }) {
   const bin = process.env.CLAUDE_BIN || "claude";
   const { root, appFolder, env } = hostEnvironment("claude");
@@ -186,10 +189,11 @@ async function claude({ project, id }) {
   await mkdir(env.HOME, { recursive: true });
   run(bin, ["plugin", "marketplace", "add", marketplace], { env });
   run(bin, ["plugin", "install", "prism@prism"], { env });
-  const tool = `mcp__plugin_prism_prism-review__${TOOL}`;
   let result = null;
-  let offered = false;
-  let announced = false;
+  let offeredBash = false;
+  let announcedKey = false;
+  let announcedCli = false;
+  const unexpectedMcp = [];
   const bodies = [];
   const model = http.createServer(async (request, response) => {
     let body = "";
@@ -197,19 +201,24 @@ async function claude({ project, id }) {
     bodies.push(body);
     let json = {};
     try { json = JSON.parse(body); } catch {}
-    // The SessionStart hook adds the session key to the context, so seeing it here proves the plugin's hooks ran.
-    announced ||= /Prism session correlation key: [0-9a-f]{64}/.test(body);
+    // The SessionStart hook adds the session key and CLI hint to context, proving Prism hooks ran.
+    announcedKey ||= /Prism session correlation key: [0-9a-f]{64}/.test(body);
+    announcedCli ||= /Prism tools run as CLI commands/.test(body);
     if (!request.url.startsWith("/v1/messages") || request.url.includes("count_tokens")) {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ input_tokens: 1 }));
       return;
     }
+    const prismMcp = (json.tools || []).filter((entry) => /prism[-_]review/.test(entry.name));
+    if (prismMcp.length > 0) unexpectedMcp.push(...prismMcp.map((entry) => entry.name));
     const last = json.messages?.at(-1);
     const answered = Array.isArray(last?.content) ? last.content.find((block) => block.type === "tool_result") : null;
     if (answered) result = answered;
-    const hasTool = (json.tools || []).some((entry) => entry.name === tool);
-    offered ||= hasTool;
-    const block = hasTool && !answered && !result ? { type: "tool_use", id: "toolu_prism_smoke", name: tool, input: {} } : { type: "text", text: "done" };
+    const hasBash = (json.tools || []).some((entry) => entry.name === "Bash");
+    offeredBash ||= hasBash;
+    const block = hasBash && !answered && !result
+      ? { type: "tool_use", id: "toolu_prism_smoke", name: "Bash", input: { command: `prism ${TOOL}` } }
+      : { type: "text", text: "done" };
     const stop = block.type === "tool_use" ? "tool_use" : "end_turn";
     const message = { id: "msg_prism_smoke", type: "message", role: "assistant", model: json.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
     if (!json.stream) {
@@ -225,7 +234,7 @@ async function claude({ project, id }) {
       event("content_block_delta", { index: 0, delta: { type: "text_delta", text: block.text } });
     } else {
       event("content_block_start", { index: 0, content_block: { ...block, input: {} } });
-      event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: "{}" } });
+      event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } });
     }
     event("content_block_stop", { index: 0 });
     event("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } });
@@ -235,7 +244,7 @@ async function claude({ project, id }) {
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   try {
     const base = `http://127.0.0.1:${model.address().port}`;
-    await runHost("claude", bin, ["-p", "Call the Prism roadmap tool.", "--allowedTools", tool, "--output-format", "json"], {
+    await runHost("claude", bin, ["-p", "Call the Prism roadmap CLI command.", "--allowedTools", "Bash", "--output-format", "json"], {
       cwd: project,
       env: { ...env, ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: "sk-ant-prism-smoke", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" }
     }, appFolder);
@@ -250,12 +259,15 @@ async function claude({ project, id }) {
   } finally {
     await stopServer(host);
   }
-  if (!announced) throw new Error("claude: no Prism hook announced the session key, so the hooks did not run");
-  if (!offered) throw new Error(`claude: the model was never offered ${tool}, so the plugin's MCP server did not load`);
-  if (!result) throw new Error(`claude: ${tool} was offered but no tool result came back`);
+  if (unexpectedMcp.length > 0) throw new Error(`claude: unexpected Prism MCP tools were exposed: ${[...new Set(unexpectedMcp)].join(", ")}`);
+  if (!announcedKey) throw new Error("claude: no Prism hook announced the session key, so the hooks did not run");
+  if (!announcedCli) throw new Error("claude: no Prism hook announced Prism CLI usage at SessionStart");
+  if (!offeredBash) throw new Error("claude: Bash tool was never offered");
+  if (!result) throw new Error("claude: Bash tool was called but no tool result came back");
   const text = typeof result.content === "string" ? result.content : firstText(result.content);
-  if (result.is_error) throw new Error(`claude: ${TOOL} failed: ${text.slice(0, 1000)}`);
-  parseResult("claude", text);
+  if (result.is_error) throw new Error(`claude: ${TOOL} via CLI failed: ${text.slice(0, 1000)}`);
+  const jsonLine = text.split(/\r?\n/).map((line) => line.trim()).find((line) => line.startsWith("{")) ?? text;
+  parseResult("claude", jsonLine);
   checkClone("claude", appFolder, id);
 }
 
@@ -318,7 +330,7 @@ async function addCodexPlugin({ bin, env }) {
   run(bin, ["plugin", "add", "prism@prism"], { env });
 }
 
-// Codex: start a thread in the project and call the tool through the app server.
+// Codex: start a thread in the project, verify no Prism MCP server is registered, and run the installed CLI command.
 async function codex({ project, id }) {
   const host = installCodex("codex");
   await addCodexPlugin(host);
@@ -327,22 +339,35 @@ async function codex({ project, id }) {
     const started = await server.request("thread/start", { cwd: project });
     const threadId = started?.thread?.id;
     if (!threadId) throw new Error(`codex: thread/start returned no thread id: ${JSON.stringify(started).slice(0, 500)}`);
-    const called = await server.request("mcpServer/tool/call", { threadId, server: "prism-review", tool: TOOL, arguments: { projectRoot: project } });
-    const text = firstText(called.content);
-    if (called.isError) throw new Error(`codex: ${TOOL} failed: ${text.slice(0, 1000)}`);
-    parseResult("codex", text);
+    const listed = await server.request("hooks/list", { cwds: [project] });
+    const prismHooks = (listed?.data ?? []).flatMap((entry) => entry.hooks ?? []).filter((hook) => hook.pluginId === "prism@prism");
+    if (prismHooks.length === 0) throw new Error(`codex: hooks/list shows no Prism hooks: ${JSON.stringify(listed).slice(0, 500)}`);
+
+    let mcpRejected = false;
+    try {
+      await server.request("mcpServer/tool/call", { threadId, server: "prism-review", tool: TOOL, arguments: { projectRoot: project } });
+    } catch {
+      mcpRejected = true;
+    }
+    if (!mcpRejected) throw new Error("codex: expected prism-review MCP server not to be exposed");
+
+    const cli = await installedFile(host, "dist", "server", "cli.mjs");
+    const output = run(process.execPath, [cli, TOOL], {
+      cwd: project,
+      env: { ...host.env, CODEX_THREAD_ID: threadId }
+    });
+    const jsonLine = output.split(/\r?\n/).map((line) => line.trim()).find((line) => line.startsWith("{")) ?? output;
+    parseResult("codex", jsonLine);
     checkClone("codex", host.appFolder, id);
-    await checkOneServer("codex", host, (called.content || []).map((part) => part.text ?? ""));
+    await checkOneServer("codex", host, [output]);
   } finally {
     server.close();
     await stopServer(host);
   }
 }
 
-// Codex model turn: trusts Prism's hooks the way `/hooks` does, then runs one `codex exec` turn of a code-mode model
-// against a scripted local Responses API. The scripted model writes one script that calls Prism tools, as gpt-6 models
-// do, so the turn proves the hooks run, announce the session key, give the first call a context window, and link a
-// Prism call that names an initiative to that initiative's run cost.
+// Codex model turn: trusts Prism's hooks the way `/hooks` does, then runs one `codex exec` turn
+// against a scripted local Responses API that calls the Prism CLI binary from the SessionStart hint.
 async function codexTurn() {
   const host = installCodex("codex-turn");
   await addCodexPlugin(host);
@@ -380,19 +405,33 @@ async function codexTurn() {
     const json = JSON.parse(body);
     const key = body.match(/Prism session correlation key: ([0-9a-f]{64})/)?.[1];
     const dataDirectory = body.match(/Prism plugin data directory: (.+?)\. Pass both/)?.[1];
+    const prismBin = body.match(/Prism tools run as CLI commands via ([^:\s"]+):/)?.[1] ?? "prism";
     announced ||= Boolean(key && dataDirectory);
-    const output = (json.input ?? []).find((item) => item.type === "custom_tool_call_output");
+    const output = (json.input ?? []).find((item) => item.type === "custom_tool_call_output" || item.type === "function_call_output");
     if (output) results.push(...[output.output].flat().map((part) => typeof part === "string" ? part : part.text ?? ""));
     const session = JSON.stringify({ mode: "active", correlationKey: key, dataDirectory });
-    const script = [
-      `const capacity = await tools.mcp__prism_review__resolve_session_capacity({ projectRoot: ${JSON.stringify(project)}, session: ${session} });`,
-      `await tools.mcp__prism_review__get_initiative({ projectRoot: ${JSON.stringify(project)}, initiative: "demo" });`,
-      `const consumption = await tools.mcp__prism_review__summarize_session_consumption({ projectRoot: ${JSON.stringify(project)}, correlationKey: ${JSON.stringify(key)}, dataDirectory: ${JSON.stringify(dataDirectory)} });`,
-      `text(JSON.stringify({ capacity: capacity.structuredContent, consumption: consumption.structuredContent }));`
-    ].join("\n");
-    const item = output || !key
-      ? { type: "message", id: "msg_turn", role: "assistant", content: [{ type: "output_text", text: "done" }] }
-      : { type: "custom_tool_call", id: "ct_turn", call_id: "call_turn", name: "exec", input: script };
+    const shellCmd = [
+      `cap=$(${JSON.stringify(prismBin)} resolve_session_capacity --project-root ${JSON.stringify(project)} --session ${JSON.stringify(session)} --no-wait)`,
+      `${JSON.stringify(prismBin)} get_initiative --project-root ${JSON.stringify(project)} --initiative demo --no-wait >/dev/null`,
+      `cons=$(${JSON.stringify(prismBin)} summarize_session_consumption --project-root ${JSON.stringify(project)} --correlation-key ${JSON.stringify(key)} --data-directory ${JSON.stringify(dataDirectory)} --no-wait)`,
+      `printf '{"capacity":%s,"consumption":%s}\\n' "$cap" "$cons"`
+    ].join(" && ");
+    const tools = json.tools ?? [];
+    const fnShell = tools.find((entry) => entry?.type === "function" && ["exec_command", "shell_command", "shell", "bash"].includes(entry?.name));
+    let item;
+    if (output || !key) {
+      item = { type: "message", id: "msg_turn", role: "assistant", content: [{ type: "output_text", text: "done" }] };
+    } else if (fnShell) {
+      const payload = fnShell.name === "exec_command"
+        ? { cmd: shellCmd, yield_time_ms: 60000 }
+        : fnShell.name === "shell"
+          ? { command: ["bash", "-lc", shellCmd] }
+          : { command: shellCmd };
+      item = { type: "function_call", id: "fc_turn", call_id: "call_turn", name: fnShell.name, arguments: JSON.stringify(payload) };
+    } else {
+      const jsScript = `const res = await tools.exec_command({ cmd: ${JSON.stringify(shellCmd)} }); text(res?.output ?? JSON.stringify(res));`;
+      item = { type: "custom_tool_call", id: "ct_turn", call_id: "call_turn", name: "exec", input: jsScript };
+    }
     response.writeHead(200, { "content-type": "text/event-stream" });
     const event = (type, data) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
     event("response.created", { response: { id: "resp_turn" } });
@@ -408,7 +447,8 @@ async function codexTurn() {
     const existing = existsSync(config) ? await readFile(config, "utf8") : "";
     await writeFile(config, `model = "gpt-6-luna"\nopenai_base_url = ${JSON.stringify(base)}\n${existing}${trust}`);
     run(bin, ["login", "--with-api-key"], { env: turnEnv, input: "sk-prism-smoke", stdio: ["pipe", "pipe", "pipe"] });
-    await runHost("codex exec", bin, ["exec", "--skip-git-repo-check", "-s", "read-only", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv }, host.appFolder);
+    // CLI invocations run inside Codex's shell tool rather than as external MCP servers, so the smoke turn needs loopback/state writes allowed.
+    await runHost("codex exec", bin, ["exec", "--skip-git-repo-check", "-s", "danger-full-access", "-c", "approval_policy=\"never\"", "Run the Prism checks."], { cwd: project, env: turnEnv }, host.appFolder);
   } catch (error) {
     await stopServer(host);
     throw error;
@@ -452,6 +492,15 @@ async function antigravity() {
   const pluginDir = existsSync(path.join(marketplace, "prism", ".antigravity-plugin", "plugin.json")) ? path.join(marketplace, "prism") : marketplace;
   await mkdir(env.HOME, { recursive: true });
   await mkdir(env.ANTIGRAVITY_CONFIG_DIR, { recursive: true });
+
+  const mcpCfg = JSON.parse(await readFile(path.join(pluginDir, "mcp_config.json"), "utf8"));
+  if (Object.keys(mcpCfg?.mcpServers ?? {}).length !== 0) {
+    throw new Error(`antigravity: expected empty mcpServers in mcp_config.json, got ${JSON.stringify(mcpCfg)}`);
+  }
+  const cliToolsOut = run(process.execPath, [path.join(pluginDir, "dist", "server", "cli.mjs"), "tools"], { env });
+  if (!cliToolsOut.includes(TOOL)) {
+    throw new Error(`antigravity: CLI tools output missing ${TOOL}: ${cliToolsOut.slice(0, 500)}`);
+  }
 
   const validateOut = run(bin, ["plugin", "validate", "--json", pluginDir], { env });
   let validated;

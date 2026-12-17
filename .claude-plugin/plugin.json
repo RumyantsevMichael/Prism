@@ -23,6 +23,5 @@
     "planning",
     "architecture",
     "tdd"
-  ],
-  "mcpServers": "./.claude-mcp.json"
+  ]
 }

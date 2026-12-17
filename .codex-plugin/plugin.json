@@ -22,7 +22,6 @@
     "tdd"
   ],
   "skills": "./skills/",
-  "mcpServers": "./.codex-mcp.json",
   "interface": {
     "displayName": "Prism",
     "shortDescription": "Spec-driven engineering",

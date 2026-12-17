@@ -458,27 +458,11 @@ jobs:
             if (!isObj(mcp) || JSON.stringify(Object.keys(mcp)) !== JSON.stringify(["mcpServers"])) {
               fail("mcp_config.json must contain only mcpServers.");
             }
-            if (!isObj(mcp.mcpServers) || JSON.stringify(Object.keys(mcp.mcpServers)) !== JSON.stringify(["prism-review"])) {
-              fail("mcp_config.json must define only the prism-review server.");
+            if (!isObj(mcp.mcpServers) || Object.keys(mcp.mcpServers).length !== 0) {
+              fail("mcp_config.json must define empty mcpServers ({}) because Prism tools run via CLI.");
             }
-            const server = mcp.mcpServers["prism-review"];
-            if (!isObj(server)) fail("mcp_config.json prism-review entry must be an object.");
-            const allowedServerKeys = new Set(["command", "args", "timeoutSeconds", "env", "tools"]);
-            for (const key of Object.keys(server)) {
-              if (!allowedServerKeys.has(key)) fail("mcp_config.json prism-review has unrecognized field: " + key);
-            }
-            if (server.command !== "node") fail("mcp_config.json prism-review.command must be node.");
-            if (!Array.isArray(server.args) || JSON.stringify(server.args) !== JSON.stringify(["${PLUGIN_ROOT}/dist/server/mcp.mjs"])) {
-              fail("mcp_config.json prism-review.args must be [\"${PLUGIN_ROOT}/dist/server/mcp.mjs\"].");
-            }
-            if (!fs.existsSync("dist/server/mcp.mjs")) fail("Built dist/server/mcp.mjs missing for mcp_config.json target.");
-            if (server.timeoutSeconds !== 3600) fail("mcp_config.json prism-review.timeoutSeconds must be 3600.");
-            if (!isObj(server.env) || server.env.NODE_USE_ENV_PROXY !== "1" || server.env.PRISM_TOOL_TIMEOUT_MS !== String(server.timeoutSeconds * 1000)) {
-              fail("mcp_config.json prism-review.env must set NODE_USE_ENV_PROXY=1 and PRISM_TOOL_TIMEOUT_MS=3600000.");
-            }
-            if (!isObj(server.tools) || !isObj(server.tools.wait_for_user_gate) || server.tools.wait_for_user_gate.background !== "always") {
-              fail("mcp_config.json prism-review.tools.wait_for_user_gate.background must be \"always\".");
-            }
+            if (!fs.existsSync("dist/server/mcp.mjs")) fail("Built dist/server/mcp.mjs missing for internal personal server worker.");
+            if (!fs.existsSync("dist/server/bin/prism")) fail("Built dist/server/bin/prism wrapper missing.");
 
             // Root hooks.json strict schema check (flat SessionStart/PreInvocation/Stop, grouped PreToolUse/PostToolUse)
             const agyHooks = JSON.parse(fs.readFileSync("hooks.json", "utf8"));

@@ -21,7 +21,7 @@ async function fixture() {
   await write(root, ".claude-plugin/plugin.json", '{"name":"prism","version":"1.2.3"}\n');
   await write(root, ".claude-plugin/marketplace.json", '{"name":"prism","plugins":[{"name":"prism","source":"./","category":"workflow"}]}\n');
   await write(root, ".antigravity-plugin/plugin.json", '{"name":"prism","version":"1.2.3"}\n');
-  await write(root, "mcp_config.json", '{"mcpServers":{"prism-review":{"command":"node","args":["${PLUGIN_ROOT}/dist/server/mcp.mjs"]}}}\n');
+  await write(root, "mcp_config.json", '{"mcpServers":{}}\n');
   await write(root, "hooks.json", '{"prism":{"Stop":[{"type":"command","command":"node ./dist/hooks/run.mjs"}]}}\n');
   await write(root, ".agents/plugins/marketplace.json", '{"name":"prism","plugins":[{"name":"prism","source":{"source":"local","path":"./"},"category":"Engineering"}]}\n');
   await write(root, ".agents/skills/ci-workflows/SKILL.md", "---\nname: ci-workflows\n---\n");
