@@ -117,7 +117,7 @@ You don't need a terminal session to keep work going.
 On a work item's page, **Launch** starts the agent you choose, Claude Code, Codex, Antigravity, or an ACP agent you install from the app's settings, and it runs the work item the same way it would in a terminal.
 You watch, stop, and resume each run on the app's Agents page, and its questions wait for you on Attention.
 
-The [install guide](docs/user-guide/install.md) covers updates, pinning a release, and turning Prism on for a whole team.
+The [install guide](docs/user-guide/getting-started/install.md) covers updates, pinning a release, and turning Prism on for a whole team.
 
 ## When Prism fits
 
@@ -127,10 +127,12 @@ For a change that fits in one session, plain Claude Code, Codex, or Antigravity 
 
 ## Learn more
 
-- [Workflow](docs/user-guide/workflow.md): stages, records, shipping, and autonomy.
-- [Shared records](docs/user-guide/shared-records.md): one record store for every checkout, machine, and teammate.
-- [Review app](docs/user-guide/review-browser.md): Attention, launched sessions, ACP agents, and settings.
-- [Decision history](docs/user-guide/decision-history.md), [repository intelligence](docs/user-guide/repository-intelligence.md), and [refactoring](docs/user-guide/refactoring.md).
+- [User guide](docs/user-guide/index.md): full guide index and [getting started](docs/user-guide/getting-started/index.md).
+- [Workflow](docs/user-guide/workflow/index.md): stages, shaping, verification, components, shipping, defects, refactoring, and autonomy.
+- [Review app](docs/user-guide/review-app/index.md): Attention, launched sessions, ACP agents, workspaces, and settings.
+- [Shared records](docs/user-guide/shared-records/index.md): one record store for every checkout, machine, and teammate.
+- [Code intelligence](docs/user-guide/code-intelligence/index.md): providers, indexing, structural analysis, session fit, and run statistics.
+- [Reference](docs/user-guide/reference/index.md): format migrations, Git sync internals, personal server behavior, APIs, environment variables, and upgrading.
 - [CHANGELOG.md](CHANGELOG.md) lists every release.
 
 ## Contribute

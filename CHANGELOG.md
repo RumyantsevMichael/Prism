@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.3](https://github.com/unhumankind/Prism/compare/v0.47.2...v0.47.3) (2026-12-17)
+
+
+### Documentation
+
+* restructure user guide into focused topic pages ([1721444](https://github.com/unhumankind/Prism/commit/1721444edd9366880fd0f225796b42c1d8942d31))
+
 ## [0.47.2](https://github.com/unhumankind/Prism/compare/v0.47.1...v0.47.2) (2026-12-15)
 
 
