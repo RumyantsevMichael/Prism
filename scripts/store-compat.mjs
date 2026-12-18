@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readRecords, startPrism, turnPaths, writeRecords } from "./store-compat/scenario.mjs";
-import { movedBranchFindings, readTree, turnFindings, unknownKindFindings, writtenFindings } from "./store-compat/trees.mjs";
+import { movedBranchFindings, readTree, turnFindings, unknownKindFindings } from "./store-compat/trees.mjs";
 
 const REPOSITORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const UNRELEASED = "unreleased";
@@ -285,14 +285,15 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
 
   const failures = [];
   const report = (found) => { for (const line of found) { console.log(line); failures.push(line); } return found.length; };
-  let raised = false;
   const tree = () => readTree(remote, "main", env);
   const tip = () => { try { return git(remote, "rev-parse", "main"); } catch { return null; } };
-  const storeFormat = (files) => {
-    const id = files.files.get("store-format.json");
-    if (id === undefined) return null;
-    try { const value = JSON.parse(files.bytes(id).toString("utf8")); return Number.isSafeInteger(value?.format) ? value.format : null; } catch { return null; }
-  };
+
+  // A raise is read from both builds' STORE_FORMAT exports and reported once, before turn 1; the turns then run unchanged on the seeded store.
+  if (build.format > release.format) {
+    const raised = `store format raised from ${release.format} to ${build.format}`;
+    if (marked) console.log(raised);
+    else report([`fail: ${raised} without the store-format label`]);
+  }
 
   // Wait until the clone's records reached the remote: nothing uncommitted, the clone's commit the remote's tip, and every file named on the remote.
   const synced = async (who, store, names) => {
@@ -310,7 +311,6 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
   const turn = async ({ who, project, name, read }) => {
     const store = project.store;
     const before = tree();
-    const refusedMode = who.side === "release" && raised;
     const found = [];
     let wrote = false;
     const prism = await startPrism({ build: who.folder, root: project.root, env: { ...env, CLAUDE_PROJECT_DIR: project.root } });
@@ -320,38 +320,22 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
       await synced(who, store, []);
       if (read) {
         for (const refused of await readRecords(prism, read)) {
-          if (refusedMode && refused.code === "store_format_newer") continue;
           found.push(`fail: ${who.side} ${who.version} cannot read ${refused.tool} ${refused.target}: ${refused.message}`);
         }
       }
       const writes = await writeRecords(prism, name);
       for (const write of writes) {
-        if (refusedMode) { if (write.code !== "store_format_newer") found.push(`fail: ${who.side} ${who.version} wrote ${write.tool} ${write.target} to a store of a newer format${write.ok ? "" : `: ${write.message}`}`); }
-        else if (!write.ok) found.push(`fail: ${who.side} ${who.version} cannot write ${write.tool} ${write.target}: ${write.message}`);
+        if (!write.ok) found.push(`fail: ${who.side} ${who.version} cannot write ${write.tool} ${write.target}: ${write.message}`);
       }
-      wrote = !refusedMode && writes.some((write) => write.ok);
+      wrote = writes.some((write) => write.ok);
     } finally {
       await prism.stop();
     }
     // A build syncs what it holds as it stops, so its push is awaited once it stopped.
     if (wrote) await synced(who, store, [`initiatives/${name}/initiative.json`]);
     const after = tree();
-    if (who.side === "build") {
-      const format = storeFormat(after);
-      if (!raised && format !== null && format > release.format && after.files.get("store-format.json") !== before.files.get("store-format.json")) {
-        const line = `store format raised from ${release.format} to ${format}`;
-        if (marked) console.log(line);
-        else found.push(`fail: ${line} without the store-format label`);
-        raised = true;
-      }
-      found.push(...turnFindings({ before, after, side: who.side, version: who.version, changesAllowed: raised }));
-      found.push(...unknownKindFindings({ before, after, version: who.version, storeRecordKind: build.storeRecordKind }));
-    } else if (refusedMode) {
-      found.push(...turnFindings({ before, after, side: who.side, version: who.version }).filter((line) => line.startsWith("fail: lost ")));
-      found.push(...writtenFindings({ before, after, side: who.side, version: who.version }));
-    } else {
-      found.push(...turnFindings({ before, after, side: who.side, version: who.version }));
-    }
+    found.push(...turnFindings({ before, after, side: who.side, version: who.version }));
+    if (who.side === "build") found.push(...unknownKindFindings({ before, after, version: who.version, storeRecordKind: build.storeRecordKind }));
     return report(found);
   };
 

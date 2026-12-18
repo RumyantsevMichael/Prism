@@ -53,20 +53,23 @@ function linesKept(before, after) {
 
 /**
  * The findings of one turn: fail: lost <path> by <side> <version> for a file the turn removed, and fail: changed <path> by <side> <version> for one whose bytes it changed,
- * apart from the side's own records, computers/, roadmap.json and .gitattributes or .gitignore that keep what they held, and store-format.json, which the format rule governs.
- * With changesAllowed, as for a build after a marked format raise, a changed file is no finding but a lost one still is.
+ * apart from the side's own records, computers/, roadmap.json while it keeps every entry not named <side>-<n>, artifacts/roadmap.md, the roadmap view, while roadmap.json does so in the same turn,
+ * and .gitattributes or .gitignore while they keep every line; store-format.json has no exception.
  */
-export function turnFindings({ before, after, side, version, changesAllowed = false }) {
+export function turnFindings({ before, after, side, version }) {
   const findings = [];
+  const roadmapWas = before.files.get("roadmap.json");
+  const roadmapNow = after.files.get("roadmap.json");
+  const roadmapPasses = roadmapWas === undefined || (roadmapNow !== undefined && (roadmapNow === roadmapWas || roadmapKept(before.bytes(roadmapWas), after.bytes(roadmapNow), side)));
   for (const [relative, id] of before.files) {
-    if (relative === "store-format.json") continue;
     const now = after.files.get(relative);
     if (now === undefined) {
       if (!ownRecord(relative, side) && !relative.startsWith("computers/")) findings.push(`fail: lost ${relative} by ${side} ${version}`);
       continue;
     }
-    if (now === id || changesAllowed || ownRecord(relative, side) || relative.startsWith("computers/")) continue;
-    if (relative === "roadmap.json" && roadmapKept(before.bytes(id), after.bytes(now), side)) continue;
+    if (now === id || ownRecord(relative, side) || relative.startsWith("computers/")) continue;
+    if (relative === "roadmap.json" && roadmapPasses) continue;
+    if (relative === "artifacts/roadmap.md" && roadmapPasses) continue;
     if ((relative === ".gitattributes" || relative === ".gitignore") && linesKept(before.bytes(id), after.bytes(now))) continue;
     findings.push(`fail: changed ${relative} by ${side} ${version}`);
   }
@@ -79,11 +82,6 @@ export const touched = (before, after) => [...after.files].filter(([relative, id
 /** fail: build <version> wrote <path> of no known record kind for each file a build turn added or changed whose path the build's storeRecordKind reads as null. */
 export function unknownKindFindings({ before, after, version, storeRecordKind }) {
   return touched(before, after).filter((relative) => storeRecordKind(relative) === null).map((relative) => `fail: build ${version} wrote ${relative} of no known record kind`);
-}
-
-/** Every file a turn added or changed, as findings of a release turn that a raised store format must keep from writing. */
-export function writtenFindings({ before, after, side, version }) {
-  return touched(before, after).filter((relative) => !relative.startsWith("computers/")).map((relative) => `fail: changed ${relative} by ${side} ${version}`);
 }
 
 /**
