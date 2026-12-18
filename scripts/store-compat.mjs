@@ -2,11 +2,18 @@
 // Checks that a build of Prism and the latest release share one record store without losing or changing records.
 // check-samples reads every saved record sample under test/store-samples with a build and writes it back, failing on a field lost or changed,
 // on a record kind of the build that no sample holds, and on a store format raise that the pull request does not mark.
+// cross-release runs a release and a build in turns on one made-up store clone, then on clones whose branch another writer moved,
+// failing on a record lost or changed without intent, on an unmarked format raise, on a write of no known record kind, and on a removal or older copy pushed after a moved branch.
 // Usage: node scripts/store-compat.mjs check-samples [--build <dir>] [--samples <dir>] [--store-format-change]
+//        node scripts/store-compat.mjs cross-release --release <dir> [--build <dir>] [--samples <dir>] [--work <dir>] [--store-format-change]
 // Each failure prints as its own line starting "fail: "; the command exits 0 with none, 1 with any, and 2 with "error: <reason>" on stderr for a setup error.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readRecords, startPrism, turnPaths, writeRecords } from "./store-compat/scenario.mjs";
+import { movedBranchFindings, readTree, turnFindings, unknownKindFindings, writtenFindings } from "./store-compat/trees.mjs";
 
 const REPOSITORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const UNRELEASED = "unreleased";
@@ -16,7 +23,8 @@ const RELEASE_NAME = /^(\d+)\.(\d+)\.(\d+)$/;
 class SetupError extends Error {}
 
 const COMMANDS = {
-  "check-samples": { options: { "--build": "value", "--samples": "value", "--store-format-change": "flag" }, run: checkSamples }
+  "check-samples": { options: { "--build": "value", "--samples": "value", "--store-format-change": "flag" }, run: checkSamples },
+  "cross-release": { options: { "--release": "value", "--build": "value", "--samples": "value", "--work": "value", "--store-format-change": "flag" }, run: crossRelease }
 };
 
 function parseArguments(argv) {
@@ -167,6 +175,218 @@ async function checkSamples(options) {
   for (const line of lines) console.log(line);
   for (const failure of failures) console.log(failure);
   console.log(`checked ${checked} samples of store format ${loaded.format}${failures.length ? `, ${failures.length} failed` : ""}`);
+  return failures.length ? 1 : 0;
+}
+
+const SYNC_MS = 120 * 1000;
+const POLL_MS = 250;
+const NO_ASSETS = { schemaVersion: 1, assetVersion: "none", bundles: {}, model: { id: "none/none", revision: "none", files: [] } };
+// Variables of the caller that could point a build or Git at a person's records, home, or settings; none reaches a build or a Git command of the check.
+const CALLER_VARIABLES = /^(PRISM_|CLAUDE_|CODEX_|GIT_)/;
+
+/** A build folder as one side of the check: its folder, version, and store format, and for the build its record kinds. */
+async function loadSide(side, folder) {
+  for (const file of ["dist/server/mcp.mjs", "dist/server/workflow/store-format.mjs", ".claude-plugin/plugin.json"]) {
+    if (!existsSync(path.join(folder, file))) throw new SetupError(`the ${side} folder ${folder} has no ${file}, so it holds no runnable build`);
+  }
+  let version;
+  try { version = JSON.parse(readFileSync(path.join(folder, ".claude-plugin/plugin.json"), "utf8")).version; }
+  catch { throw new SetupError(`the ${side} folder ${folder} has no readable .claude-plugin/plugin.json`); }
+  if (typeof version !== "string" || !version) throw new SetupError(`the ${side} folder ${folder} names no version in .claude-plugin/plugin.json`);
+  if (side === "build") return { side, folder, version, ...(await loadBuild(folder)) };
+  const { STORE_FORMAT } = await import(pathToFileURL(path.join(folder, "dist/server/workflow/store-format.mjs")).href);
+  if (!Number.isSafeInteger(STORE_FORMAT)) throw new SetupError(`the ${side}'s store-format.mjs exports no whole STORE_FORMAT`);
+  return { side, folder, version, format: STORE_FORMAT };
+}
+
+/** The newest sample at each store path: release folders by semantic version, then unreleased/, each later one replacing an earlier one's file. */
+function newestSamples(samples) {
+  if (!existsSync(samples) || !statSync(samples).isDirectory()) throw new SetupError(`the samples folder ${samples} does not exist`);
+  const folders = readdirSync(samples, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  const ordered = [...folders.filter((name) => RELEASE_NAME.test(name)).sort(byRelease), ...(folders.includes(UNRELEASED) ? [UNRELEASED] : [])];
+  const newest = new Map();
+  for (const folder of ordered) for (const relative of filesBelow(path.join(samples, folder))) newest.set(relative, path.join(samples, folder, relative));
+  return newest;
+}
+
+/** The environment of every build and Git command of the check: the caller's, without its Prism, host, and Git variables, with home, settings, and plugin data inside the work folder. */
+function isolatedEnvironment(work) {
+  const home = path.join(work, "home");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !CALLER_VARIABLES.test(name)));
+  const own = {
+    HOME: home, USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"), XDG_STATE_HOME: path.join(home, ".local/state"), XDG_DATA_HOME: path.join(home, ".local/share"),
+    CLAUDE_PLUGIN_DATA: path.join(work, "plugin-data"), PLUGIN_DATA: path.join(work, "plugin-data"),
+    GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1",
+    PRISM_REVIEW_APP: "off", PRISM_NATIVE_ASSET_MANIFEST: path.join(work, "native-assets.json")
+  };
+  for (const folder of [home, own.XDG_CONFIG_HOME, own.XDG_STATE_HOME, own.XDG_DATA_HOME, own.PLUGIN_DATA]) mkdirSync(folder, { recursive: true });
+  writeFileSync(own.GIT_CONFIG_GLOBAL, "[user]\n\tname = Store check\n\temail = store-check@example.invalid\n[init]\n\tdefaultBranch = main\n");
+  writeFileSync(own.PRISM_NATIVE_ASSET_MANIFEST, `${JSON.stringify(NO_ASSETS)}\n`);
+  return { ...env, ...own };
+}
+
+const TURN_NAMES = ["release-1", "build-2", "release-3", "build-4", "release-5", "build-6", "release-7", "build-8"];
+
+// The project configuration: its record store is the given clone, and it declares one component for each turn so each turn's test command is a record of its own.
+function projectConfig(store) {
+  const components = TURN_NAMES.map((turn) => `- ${turn}: ${turnPaths(turn).component}`).join("\n");
+  return `## Paths\n- Plans: docs/plans/\n- Requirements: docs/requirements/\n- ADRs: docs/adr/\n\n## Components\n${components}\n\n## Workspace\n- Store: ../${path.basename(store)}\n- Repository: project\n- Store sync: on\n`;
+}
+
+// A Git project whose record store is the given clone, holding each turn's component folder with its package manifest.
+function makeProject(work, name, store, git) {
+  const root = path.join(work, name);
+  mkdirSync(path.join(root, ".prism"), { recursive: true });
+  writeFileSync(path.join(root, ".prism/workflow.md"), projectConfig(store));
+  for (const turn of TURN_NAMES) {
+    mkdirSync(path.join(root, turnPaths(turn).component), { recursive: true });
+    writeFileSync(path.join(root, turnPaths(turn).manifest), `${JSON.stringify({ name: turn, private: true, scripts: { test: "node --test" } }, null, 2)}\n`);
+  }
+  git(root, "init", "-q", "-b", "main");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "A made-up project");
+  return { root, store };
+}
+
+async function crossRelease(options) {
+  if (options["--release"] === undefined) throw new SetupError("cross-release needs --release <dir>, the folder of the release to run beside the build");
+  const release = await loadSide("release", path.resolve(options["--release"]));
+  const build = await loadSide("build", path.resolve(options["--build"] ?? REPOSITORY));
+  const seeds = newestSamples(path.resolve(options["--samples"] ?? path.join(REPOSITORY, "test/store-samples")));
+  const given = options["--work"] !== undefined;
+  const work = given ? path.resolve(options["--work"]) : mkdtempSync(path.join(os.tmpdir(), "prism-store-compat-"));
+  if (given) {
+    if (existsSync(work) && readdirSync(work).length) throw new SetupError(`the work folder ${work} is not empty`);
+    mkdirSync(work, { recursive: true });
+  }
+  try { return await runCrossRelease({ release, build, seeds, work, marked: Boolean(options["--store-format-change"]) }); }
+  finally { if (!given) rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+}
+
+async function runCrossRelease({ release, build, seeds, work, marked }) {
+  const env = isolatedEnvironment(work);
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 }).toString("utf8").trim();
+  const remote = path.join(work, "remote.git");
+  git(work, "init", "-q", "--bare", "-b", "main", remote);
+  const seed = path.join(work, "seed");
+  git(work, "clone", "-q", remote, seed);
+  for (const [relative, file] of seeds) {
+    mkdirSync(path.dirname(path.join(seed, relative)), { recursive: true });
+    copyFileSync(file, path.join(seed, relative));
+  }
+  git(seed, "add", "-A", "--force");
+  git(seed, "commit", "-q", "--allow-empty", "-m", "The newest record sample at each store path");
+  git(seed, "push", "-q", "origin", "HEAD:main");
+  rmSync(seed, { recursive: true, force: true });
+  const clone = (name) => { const folder = path.join(work, name); git(work, "clone", "-q", remote, folder); return folder; };
+  const storeA = clone("store-a");
+  const projectA = makeProject(work, "project-a", storeA, git);
+
+  const failures = [];
+  const report = (found) => { for (const line of found) { console.log(line); failures.push(line); } return found.length; };
+  let raised = false;
+  const tree = () => readTree(remote, "main", env);
+  const tip = () => { try { return git(remote, "rev-parse", "main"); } catch { return null; } };
+  const storeFormat = (files) => {
+    const id = files.files.get("store-format.json");
+    if (id === undefined) return null;
+    try { const value = JSON.parse(files.bytes(id).toString("utf8")); return Number.isSafeInteger(value?.format) ? value.format : null; } catch { return null; }
+  };
+
+  // Wait until the clone's records reached the remote: nothing uncommitted, the clone's commit the remote's tip, and every file named on the remote.
+  const synced = async (who, store, names) => {
+    const deadline = Date.now() + SYNC_MS;
+    for (;;) {
+      const clean = git(store, "status", "--porcelain", "--untracked-files=all") === "";
+      const head = git(store, "rev-parse", "HEAD");
+      if (clean && head === tip() && names.every((name) => tree().files.has(name))) return;
+      if (Date.now() > deadline) throw new SetupError(`${who.side} ${who.version} did not sync within ${SYNC_MS / 1000} seconds`);
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+  };
+
+  /** One turn of a side on a project: read the records the other side last wrote, write the turn's own, wait for the push, stop, and report what changed. */
+  const turn = async ({ who, project, name, read }) => {
+    const store = project.store;
+    const before = tree();
+    const refusedMode = who.side === "release" && raised;
+    const found = [];
+    let wrote = false;
+    const prism = await startPrism({ build: who.folder, root: project.root, env: { ...env, CLAUDE_PROJECT_DIR: project.root } });
+    try {
+      // A read pulls a stale clone, so the other side's last records are read once the clone holds the remote's tip.
+      await prism.call("get_roadmap", {});
+      await synced(who, store, []);
+      if (read) {
+        for (const refused of await readRecords(prism, read)) {
+          if (refusedMode && refused.code === "store_format_newer") continue;
+          found.push(`fail: ${who.side} ${who.version} cannot read ${refused.tool} ${refused.target}: ${refused.message}`);
+        }
+      }
+      const writes = await writeRecords(prism, name);
+      for (const write of writes) {
+        if (refusedMode) { if (write.code !== "store_format_newer") found.push(`fail: ${who.side} ${who.version} wrote ${write.tool} ${write.target} to a store of a newer format${write.ok ? "" : `: ${write.message}`}`); }
+        else if (!write.ok) found.push(`fail: ${who.side} ${who.version} cannot write ${write.tool} ${write.target}: ${write.message}`);
+      }
+      wrote = !refusedMode && writes.some((write) => write.ok);
+    } finally {
+      await prism.stop();
+    }
+    // A build syncs what it holds as it stops, so its push is awaited once it stopped.
+    if (wrote) await synced(who, store, [`initiatives/${name}/initiative.json`]);
+    const after = tree();
+    if (who.side === "build") {
+      const format = storeFormat(after);
+      if (!raised && format !== null && format > release.format && after.files.get("store-format.json") !== before.files.get("store-format.json")) {
+        const line = `store format raised from ${release.format} to ${format}`;
+        if (marked) console.log(line);
+        else found.push(`fail: ${line} without the store-format label`);
+        raised = true;
+      }
+      found.push(...turnFindings({ before, after, side: who.side, version: who.version, changesAllowed: raised }));
+      found.push(...unknownKindFindings({ before, after, version: who.version, storeRecordKind: build.storeRecordKind }));
+    } else if (refusedMode) {
+      found.push(...turnFindings({ before, after, side: who.side, version: who.version }).filter((line) => line.startsWith("fail: lost ")));
+      found.push(...writtenFindings({ before, after, side: who.side, version: who.version }));
+    } else {
+      found.push(...turnFindings({ before, after, side: who.side, version: who.version }));
+    }
+    return report(found);
+  };
+
+  // Four turns on one clone: the release, the build, the release, the build.
+  const order = [release, build, release, build];
+  for (const [index, who] of order.entries()) {
+    const failed = await turn({ who, project: projectA, name: TURN_NAMES[index], read: index ? TURN_NAMES[index - 1] : null });
+    console.log(`turn ${index + 1}: ${who.side} ${who.version} ${failed ? "failed" : "ok"}`);
+  }
+
+  // Two runs on a fresh clone of the tip: the release writes through the first clone and pushes, then git pull or the release itself moves the fresh clone,
+  // and the build, with no sync record of its own there, takes one turn on it.
+  const runs = [{ movedBy: "git pull", folder: "b" }, { movedBy: `release ${release.version}`, folder: "c" }];
+  for (const [index, run] of runs.entries()) {
+    const [releaseName, buildName] = [TURN_NAMES[4 + 2 * index], TURN_NAMES[5 + 2 * index]];
+    const atK = tree();
+    const fresh = clone(`store-${run.folder}`);
+    const project = makeProject(work, `project-${run.folder}`, fresh, git);
+    let failed = await turn({ who: release, project: projectA, name: releaseName, read: TURN_NAMES[3 + 2 * index] });
+    if (run.movedBy === "git pull") git(fresh, "pull", "-q", "--ff-only");
+    else {
+      const prism = await startPrism({ build: release.folder, root: project.root, env: { ...env, CLAUDE_PROJECT_DIR: project.root } });
+      try {
+        await prism.call("get_roadmap", {});
+        await synced(release, fresh, []);
+      } finally {
+        await prism.stop();
+      }
+    }
+    const before = tree();
+    failed += await turn({ who: build, project, name: buildName, read: releaseName });
+    failed += report(movedBranchFindings({ atK, before, after: tree(), movedBy: run.movedBy }));
+    if (!failed) console.log(`run: branch moved by ${run.movedBy} ok`);
+  }
+  console.log(`cross-release of release ${release.version} and build ${build.version}${failures.length ? `: ${failures.length} failed` : ": ok"}`);
   return failures.length ? 1 : 0;
 }
 
