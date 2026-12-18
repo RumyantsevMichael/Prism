@@ -51,8 +51,8 @@ async function copiedBuild(base, { format } = {}) {
 
 /**
  * A build that runs this checkout's build behind a proxy of its stdio, and acts on the store with Git once the real server has exited.
- * The proxy learns the store's folder from get_roadmap, and remembers the commits HEAD named at its start: HEAD and HEAD@{1}.
- * act is the body of a function (git, store, start, before) run at exit; whatever it commits it pushes to the store's upstream.
+ * The proxy learns the store's folder from get_roadmap as it stops, and acts once the sync that the real server left to a detached process has pushed.
+ * act is the body of a function (git, store) run at exit; whatever it commits it pushes to the store's upstream.
  */
 async function proxiedBuild(base, act) {
   await copiedBuild(base);
@@ -63,14 +63,13 @@ import { spawn, execFileSync } from "node:child_process";
 import readline from "node:readline";
 const child = spawn(process.execPath, [${JSON.stringify(real)}], { stdio: ["pipe", "pipe", "inherit"] });
 const git = (cwd, ...args) => { try { return execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim(); } catch { return null; } };
-let root = null, store = null, start = null, before = null, asked = false;
+let root = null, store = null, asked = false;
 const ask = (resolve) => { child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: "proxy-roadmap", method: "tools/call", params: { name: "get_roadmap", arguments: { projectRoot: root } } }) + "\\n"); waiting = resolve; };
 let waiting = null;
 readline.createInterface({ input: child.stdout }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.id === "proxy-roadmap") {
     store = message.result?.structuredContent?.recordStore?.folder ?? null;
-    if (store) { start = git(store, "rev-parse", "HEAD"); before = git(store, "rev-parse", "HEAD@{1}"); }
     waiting?.(); return;
   }
   process.stdout.write(line + "\\n");
@@ -84,8 +83,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   child.stdin.end();
   await new Promise((resolve) => child.exitCode !== null ? resolve() : child.once("exit", resolve));
   if (store) {
-    const act = async (git, store, start, before) => { ${act} };
-    await act(git, store, start, before);
+    // The real server hands its pending syncs to a detached process as it exits, so the proxy acts once that sync left the clone clean and pushed.
+    for (const deadline = Date.now() + 120000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 250))) {
+      if (git(store, "status", "--porcelain", "--untracked-files=all") === "" && git(store, "rev-parse", "HEAD") === git(store, "rev-parse", "@{u}")) break;
+    }
+    const act = async (git, store) => { ${act} };
+    await act(git, store);
     git(store, "push", "-q");
   }
   process.exit(0);
@@ -110,9 +113,13 @@ test("§10 §14 a build that removes the release's record, or pushes an older co
   const build = await proxiedBuild(path.join(work, "build"), `
     const own = git(store, "ls-files", "initiatives/release-1/initiative.json");
     if (own) { git(store, "rm", "-q", "initiatives/release-1/initiative.json"); git(store, "commit", "-q", "-m", "lose a record"); }
-    if (before && start && before !== start) {
-      const changed = (git(store, "diff", "--name-only", "--diff-filter=M", before, start) ?? "").split("\\n").filter(Boolean);
-      for (const file of changed) git(store, "checkout", before, "--", file);
+    // In a clone whose branch git pull moved right after it was cloned, the oldest reflog entry is the clone at K and the next one the pull;
+    // the build puts back K's copy of every file that the pull changed, as a build that trusts its stale tree would.
+    const log = (git(store, "reflog", "--format=%H %gs") ?? "").split("\\n").filter(Boolean).reverse();
+    if (log.length > 1 && /^pull\\b/.test(log[1].slice(41))) {
+      const [atK, moved] = [log[0].slice(0, 40), log[1].slice(0, 40)];
+      const changed = (git(store, "diff", "--name-only", "--diff-filter=M", atK, moved) ?? "").split("\\n").filter(Boolean);
+      for (const file of changed) git(store, "checkout", atK, "--", file);
       if (changed.length) git(store, "commit", "-q", "-m", "older copies");
     }
   `);
@@ -135,7 +142,7 @@ test("§13 a file the build writes that its record kinds do not name fails the c
   assert.ok(failures(result.stdout).includes(`fail: build ${VERSION} wrote widgets/w-1.json of no known record kind`), result.stdout);
 });
 
-test("§12 a build that raises the store format fails the check unless the pull request is marked, and the marked run passes", LINUX_ONLY, async (context) => {
+test("§12 a build whose STORE_FORMAT is higher than the release's fails the check unless the pull request is marked, and the marked run passes", LINUX_ONLY, async (context) => {
   const work = await folder(context);
   const build = await copiedBuild(path.join(work, "build"), { format: 2 });
   const unmarked = await run(["cross-release", "--release", ROOT, "--build", build]);
@@ -145,6 +152,9 @@ test("§12 a build that raises the store format fails the check unless the pull 
   assert.equal(marked.code, 0, marked.stdout + marked.stderr);
   assert.deepEqual(failures(marked.stdout), []);
   assert.match(marked.stdout, /^store format raised from 1 to 2$/m);
+  const lines = marked.stdout.split(/\r?\n/);
+  assert.ok(lines.indexOf("store format raised from 1 to 2") < lines.findIndex((line) => line.startsWith("turn 1: ")), "the raise is reported before the turns");
+  assert.deepEqual(lines.filter((line) => /^turn \d+: /.test(line)), [`turn 1: release ${VERSION} ok`, `turn 2: build ${VERSION} ok`, `turn 3: release ${VERSION} ok`, `turn 4: build ${VERSION} ok`]);
 });
 
 test("§15 the check works only in its own folder and never reads the caller's home, plugin data, or Git settings", LINUX_ONLY, async (context) => {
