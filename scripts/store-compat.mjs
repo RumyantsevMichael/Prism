@@ -252,6 +252,21 @@ function makeProject(work, name, store, git, turns = TURN_NAMES) {
   return { root, store };
 }
 
+/**
+ * Remove a temporary work folder. A stopped server can leave a helper process that writes its state folder a moment after the server exits,
+ * so removal is retried for up to thirty seconds, and a folder that still cannot be removed is named on stderr without failing the check.
+ */
+async function removeWork(work) {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try { rmSync(work, { recursive: true, force: true }); return; }
+    catch (error) {
+      if (Date.now() >= deadline) { process.stderr.write(`warning: could not remove the work folder ${work}: ${error.message}\n`); return; }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+}
+
 async function crossRelease(options) {
   if (options["--release"] === undefined) throw new SetupError("cross-release needs --release <dir>, the folder of the release to run beside the build");
   const release = await loadSide("release", path.resolve(options["--release"]));
@@ -264,7 +279,7 @@ async function crossRelease(options) {
     mkdirSync(work, { recursive: true });
   }
   try { return await runCrossRelease({ release, build, seeds, work, marked: Boolean(options["--store-format-change"]) }); }
-  finally { if (!given) rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  finally { if (!given) await removeWork(work); }
 }
 
 async function runCrossRelease({ release, build, seeds, work, marked }) {
@@ -415,7 +430,7 @@ async function saveSamples(options) {
   const samples = path.resolve(options["--samples"] ?? path.join(REPOSITORY, "test/store-samples"));
   const work = mkdtempSync(path.join(os.tmpdir(), "prism-store-samples-"));
   try { return await runSaveSamples({ release, samples, work }); }
-  finally { rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  finally { await removeWork(work); }
 }
 
 async function runSaveSamples({ release, samples, work }) {
