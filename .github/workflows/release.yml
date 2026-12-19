@@ -327,6 +327,9 @@ jobs:
           ref: main
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
       - name: Pin both catalog entries to the package on main
         run: |
           git config user.name "github-actions[bot]"
@@ -337,6 +340,9 @@ jobs:
             git fetch -q origin main
             git checkout -q -B main origin/main
             node scripts/release-package.mjs pin "$GH_REPO" "$PACKAGE_TAG" "$PACKAGE_SHA" "$RUNNER_TEMP/package"
+            # The pin commit carries one sample of each record kind in the form this release writes it, for the store compatibility check.
+            node scripts/store-compat.mjs save-samples --release "$RUNNER_TEMP/package"
+            git add test/store-samples
             if git diff --quiet; then echo "main already pins $PACKAGE_TAG."; exit 0; fi
             git commit -q -a -m "chore: install $VERSION" -m "Both catalog entries now pin $PACKAGE_TAG, and development uses the runtime of $TAG."
             if git push origin main; then exit 0; fi
