@@ -4,11 +4,13 @@
 // on a record kind of the build that no sample holds, and on a store format raise that the pull request does not mark.
 // cross-release runs a release and a build in turns on one made-up store clone, then on clones whose branch another writer moved,
 // failing on a record lost or changed without intent, on an unmarked format raise, on a write of no known record kind, and on a removal or older copy pushed after a moved branch.
+// save-samples runs a release alone through the same writes on a made-up store and saves one sample of each record kind it writes, in the form it writes it.
 // Usage: node scripts/store-compat.mjs check-samples [--build <dir>] [--samples <dir>] [--store-format-change]
 //        node scripts/store-compat.mjs cross-release --release <dir> [--build <dir>] [--samples <dir>] [--work <dir>] [--store-format-change]
+//        node scripts/store-compat.mjs save-samples --release <dir> [--samples <dir>]
 // Each failure prints as its own line starting "fail: "; the command exits 0 with none, 1 with any, and 2 with "error: <reason>" on stderr for a setup error.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,7 +26,8 @@ class SetupError extends Error {}
 
 const COMMANDS = {
   "check-samples": { options: { "--build": "value", "--samples": "value", "--store-format-change": "flag" }, run: checkSamples },
-  "cross-release": { options: { "--release": "value", "--build": "value", "--samples": "value", "--work": "value", "--store-format-change": "flag" }, run: crossRelease }
+  "cross-release": { options: { "--release": "value", "--build": "value", "--samples": "value", "--work": "value", "--store-format-change": "flag" }, run: crossRelease },
+  "save-samples": { options: { "--release": "value", "--samples": "value" }, run: saveSamples }
 };
 
 function parseArguments(argv) {
@@ -185,7 +188,7 @@ const NO_ASSETS = { schemaVersion: 1, assetVersion: "none", bundles: {}, model: 
 const CALLER_VARIABLES = /^(PRISM_|CLAUDE_|CODEX_|GIT_)/;
 
 /** A build folder as one side of the check: its folder, version, and store format, and for the build its record kinds. */
-async function loadSide(side, folder) {
+async function loadSide(side, folder, { kinds = side === "build" } = {}) {
   for (const file of ["dist/server/mcp.mjs", "dist/server/workflow/store-format.mjs", ".claude-plugin/plugin.json"]) {
     if (!existsSync(path.join(folder, file))) throw new SetupError(`the ${side} folder ${folder} has no ${file}, so it holds no runnable build`);
   }
@@ -193,7 +196,7 @@ async function loadSide(side, folder) {
   try { version = JSON.parse(readFileSync(path.join(folder, ".claude-plugin/plugin.json"), "utf8")).version; }
   catch { throw new SetupError(`the ${side} folder ${folder} has no readable .claude-plugin/plugin.json`); }
   if (typeof version !== "string" || !version) throw new SetupError(`the ${side} folder ${folder} names no version in .claude-plugin/plugin.json`);
-  if (side === "build") return { side, folder, version, ...(await loadBuild(folder)) };
+  if (kinds) return { side, folder, version, ...(await loadBuild(folder)) };
   const { STORE_FORMAT } = await import(pathToFileURL(path.join(folder, "dist/server/workflow/store-format.mjs")).href);
   if (!Number.isSafeInteger(STORE_FORMAT)) throw new SetupError(`the ${side}'s store-format.mjs exports no whole STORE_FORMAT`);
   return { side, folder, version, format: STORE_FORMAT };
@@ -229,17 +232,17 @@ function isolatedEnvironment(work) {
 const TURN_NAMES = ["release-1", "build-2", "release-3", "build-4", "release-5", "build-6", "release-7", "build-8"];
 
 // The project configuration: its record store is the given clone, and it declares one component for each turn so each turn's test command is a record of its own.
-function projectConfig(store) {
-  const components = TURN_NAMES.map((turn) => `- ${turn}: ${turnPaths(turn).component}`).join("\n");
+function projectConfig(store, turns) {
+  const components = turns.map((turn) => `- ${turn}: ${turnPaths(turn).component}`).join("\n");
   return `## Paths\n- Plans: docs/plans/\n- Requirements: docs/requirements/\n- ADRs: docs/adr/\n\n## Components\n${components}\n\n## Workspace\n- Store: ../${path.basename(store)}\n- Repository: project\n- Store sync: on\n`;
 }
 
 // A Git project whose record store is the given clone, holding each turn's component folder with its package manifest.
-function makeProject(work, name, store, git) {
+function makeProject(work, name, store, git, turns = TURN_NAMES) {
   const root = path.join(work, name);
   mkdirSync(path.join(root, ".prism"), { recursive: true });
-  writeFileSync(path.join(root, ".prism/workflow.md"), projectConfig(store));
-  for (const turn of TURN_NAMES) {
+  writeFileSync(path.join(root, ".prism/workflow.md"), projectConfig(store, turns));
+  for (const turn of turns) {
     mkdirSync(path.join(root, turnPaths(turn).component), { recursive: true });
     writeFileSync(path.join(root, turnPaths(turn).manifest), `${JSON.stringify({ name: turn, private: true, scripts: { test: "node --test" } }, null, 2)}\n`);
   }
@@ -372,6 +375,130 @@ async function runCrossRelease({ release, build, seeds, work, marked }) {
   }
   console.log(`cross-release of release ${release.version} and build ${build.version}${failures.length ? `: ${failures.length} failed` : ": ok"}`);
   return failures.length ? 1 : 0;
+}
+
+const SAMPLE_NAME = "sample-1";
+// Within a key, the parts that a writer generates, which a shape reads alike whatever their value.
+const GENERATED_PART = /(?<![0-9a-z])[0-9a-f]{8,}(?![0-9a-z])|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:.-]+Z?/gi;
+
+const typeOf = (value) => (value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
+
+/** The shape of a record file: for JSON the sorted set of its JSON pointers with their types, array indices and generated ids read alike; for any other file null, so its kind alone is its shape. */
+export function recordShape(bytes) {
+  const parsed = parsedJson(bytes);
+  if (!parsed.json) return null;
+  const entries = new Set();
+  const walk = (value, pointer) => {
+    entries.add(`${pointer} ${typeOf(value)}`);
+    if (Array.isArray(value)) value.forEach((item) => walk(item, `${pointer}/*`));
+    else if (isObject(value)) for (const [key, item] of Object.entries(value)) walk(item, `${pointer}/${key.replace(GENERATED_PART, "*").replace(/~/g, "~0").replace(/\//g, "~1")}`);
+  };
+  walk(parsed.value, "");
+  return [...entries].sort().join("\n");
+}
+
+/** Text of the work folder or the machine's home in a sample, put as a made-up folder, so no sample names a folder of the machine that saved it. */
+function withoutMachineFolders(bytes, folders) {
+  const parsed = parsedJson(bytes);
+  let text = bytes.toString("utf8");
+  for (const folder of folders) {
+    for (const spelling of new Set([folder, folder.split(path.sep).join("/"), JSON.stringify(folder).slice(1, -1)])) text = text.split(spelling).join("/sample");
+  }
+  if (parsed.json && !parsedJson(Buffer.from(text)).json) return bytes;
+  return Buffer.from(text);
+}
+
+async function saveSamples(options) {
+  if (options["--release"] === undefined) throw new SetupError("save-samples needs --release <dir>, the folder of the release whose records to save");
+  const release = await loadSide("release", path.resolve(options["--release"]), { kinds: true });
+  if (!RELEASE_NAME.test(release.version)) throw new SetupError(`the release's version ${release.version} is not a release number such as 1.2.3`);
+  const samples = path.resolve(options["--samples"] ?? path.join(REPOSITORY, "test/store-samples"));
+  const work = mkdtempSync(path.join(os.tmpdir(), "prism-store-samples-"));
+  try { return await runSaveSamples({ release, samples, work }); }
+  finally { rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+}
+
+async function runSaveSamples({ release, samples, work }) {
+  const env = isolatedEnvironment(work);
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 }).toString("utf8").trim();
+  const remote = path.join(work, "remote.git");
+  git(work, "init", "-q", "--bare", "-b", "main", remote);
+  const store = path.join(work, "store");
+  git(work, "clone", "-q", remote, store);
+  const project = makeProject(work, "project", store, git, [SAMPLE_NAME]);
+  const tree = () => readTree(remote, "main", env);
+  const tip = () => { try { return git(remote, "rev-parse", "main"); } catch { return null; } };
+
+  const prism = await startPrism({ build: release.folder, root: project.root, env: { ...env, CLAUDE_PROJECT_DIR: project.root } });
+  const failures = [];
+  try {
+    for (const write of await writeRecords(prism, SAMPLE_NAME)) {
+      if (!write.ok) failures.push(`fail: ${release.side} ${release.version} cannot write ${write.tool} ${write.target}: ${write.message}`);
+    }
+  } finally {
+    await prism.stop();
+  }
+  const deadline = Date.now() + SYNC_MS;
+  for (;;) {
+    const clean = git(store, "status", "--porcelain", "--untracked-files=all") === "";
+    if (clean && git(store, "rev-parse", "HEAD") === tip() && tree().files.has(`initiatives/${SAMPLE_NAME}/initiative.json`)) break;
+    if (Date.now() > deadline) throw new SetupError(`${release.side} ${release.version} did not sync within ${SYNC_MS / 1000} seconds`);
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+  for (const failure of failures) console.log(failure);
+  if (failures.length) return 1;
+
+  // The shapes of the samples that releases already saved, by kind; a hand-made sample under unreleased/ is no release's form.
+  mkdirSync(samples, { recursive: true });
+  const folders = readdirSync(samples, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  const shapes = new Map();
+  for (const folder of folders.filter((name) => RELEASE_NAME.test(name))) {
+    for (const relative of filesBelow(path.join(samples, folder))) {
+      const kind = release.storeRecordKind(relative);
+      if (kind === null) continue;
+      if (!shapes.has(kind)) shapes.set(kind, new Set());
+      shapes.get(kind).add(recordShape(readFileSync(path.join(samples, folder, relative))));
+    }
+  }
+
+  // One file of each kind the store holds, the first by path.
+  const written = tree();
+  const chosen = new Map();
+  for (const relative of [...written.files.keys()].sort()) {
+    const kind = release.storeRecordKind(relative);
+    if (kind !== null && !chosen.has(kind)) chosen.set(kind, relative);
+  }
+  const machine = [work, realpathSync(work), os.homedir()].filter((folder) => folder && folder !== path.parse(folder).root);
+  for (const [kind, relative] of chosen) {
+    const bytes = withoutMachineFolders(written.bytes(written.files.get(relative)), machine);
+    if (shapes.get(kind)?.has(recordShape(bytes))) { console.log(`unchanged ${kind}`); continue; }
+    const target = path.join(samples, release.version, relative);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, bytes);
+    console.log(`saved ${kind} ${release.version}/${relative}`);
+  }
+  if (folders.includes(UNRELEASED)) {
+    const unreleased = path.join(samples, UNRELEASED);
+    for (const relative of filesBelow(unreleased)) {
+      const kind = release.storeRecordKind(relative);
+      if (kind === null || !chosen.has(kind)) continue;
+      rmSync(path.join(unreleased, relative));
+      console.log(`replaced ${kind} ${UNRELEASED}/${relative}`);
+    }
+    removeEmptyFolders(unreleased);
+  }
+  for (const kind of release.STORE_RECORD_KINDS) if (!chosen.has(kind)) console.log(`not written by ${release.version}: ${kind}`);
+  return 0;
+}
+
+// Remove each empty folder below a folder, leaving the folder itself.
+function removeEmptyFolders(base, relative = "") {
+  for (const entry of readdirSync(path.join(base, relative), { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const child = path.join(relative, entry.name);
+    removeEmptyFolders(base, child);
+    if (!readdirSync(path.join(base, child)).length) rmSync(path.join(base, child), { recursive: true });
+  }
 }
 
 async function main(argv) {
